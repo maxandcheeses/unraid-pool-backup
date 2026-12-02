@@ -3,7 +3,7 @@
 <!DOCTYPE PLUGIN [
 <!ENTITY name      "pool-backup">
 <!ENTITY author    "Maxwell Luong">
-<!ENTITY version   "2026.12.01">
+<!ENTITY version   "2026.12.01.1">
 <!ENTITY pluginURL "https://raw.githubusercontent.com/maxandcheeses/unraid-pool-backup/main/pool-backup.plg">
 <!-- The .txz is attached as a GitHub Release asset (tag vVERSION), not committed to main. -->
 <!ENTITY pkgURL    "https://github.com/maxandcheeses/unraid-pool-backup/releases/download/v&version;/&name;-&version;-noarch.txz">
@@ -14,6 +14,14 @@
 
   <CHANGES>
 ###&version;
+- A job can have several run times: Add another time under Run, for
+  example daily at 03:00 and 15:00. A time that comes round while the
+  previous run is still going is skipped, and the skip is logged.
+- Each job can have its own Notifications setting (errors only, errors and
+  completed runs, or none) for its runs, restores and reminders. Jobs left
+  on Use the global setting keep following Settings, Notifications.
+
+###2026.12.01
 - Initial release of Pool Backup. Each job keeps a folder on an array disk
   (or another pool) an exact copy of one share on a pool, on a schedule.
 - Files deleted or overwritten on the pool are moved to a dated folder in
