@@ -92,11 +92,22 @@ build's MD5 in `pkgMD5`; for a release, leave `pkgMD5` to the workflow. The `.tx
 ## Checks before finishing
 
 ```bash
-shellcheck build.sh source/pool-backup/usr/local/emhttp/plugins/pool-backup/scripts/pool-backup
+tests/run.sh                     # everything below; needs Docker and node (--static: skip the container)
 ./build.sh                       # also validates the .plg XML
 ```
 
-Lint PHP on the server (`php -l`) after deploying; there's no local PHP check.
+What `tests/run.sh` runs:
+- Static: shellcheck (the script, `build.sh`, `tests/`), `php -l` if PHP is installed, the page JavaScript
+  (`tests/page.test.js`: syntax, plus the schedule-to-text helpers), and the version check.
+- `tests/container.sh` in a disposable privileged Debian container: it installs the plugin's files where
+  Unraid has them, fakes a mounted pool and disk and Unraid's `notify`, then runs `tests/smoke.sh`, the
+  container-only checks (per-job notifications against the global setting, the notification link, job files
+  that try to run commands, run times in cron) and `tests/parity.sh`.
+- `tests/parity.sh` feeds the same tricky inputs to the script's validators and PHP's and fails on any
+  disagreement. Add cases there when you change a validator. PHP patterns that check a whole value end in
+  `$/D`: without `D`, `$` also matches before a final newline.
+
+When you add a feature, add checks to `tests/smoke.sh` (if it works on a real server) or `tests/container.sh`.
 
 ## Testing on a real Unraid server
 
@@ -118,9 +129,15 @@ backend without a browser, from the plugin's `include/` dir:
 
 `run` and `empty` change data. Use a throwaway test share, and ask before running them against real data.
 
+`tests/smoke.sh <pool> <disk>` (as root on the server) tests the installed plugin end to end with throwaway
+data only: `pbtest-*` folders on the pool and disk and `pbt-*` jobs with Notifications: None. It refuses to
+start while a job runs or if old test data exists, never runs or edits the user's jobs, and removes everything
+it created on exit. Ask the user before running it on their server.
+`ssh root@<unraid> 'cat > /tmp/smoke.sh && bash /tmp/smoke.sh <pool> <disk>; rm -f /tmp/smoke.sh' < tests/smoke.sh`
+
 ## Git and releases
 
 Dated versions (`YYYY.MM.DD`, then `.1`, `.2`). Follow `.claude/agents/release-manager.md`. Keep `version`
 in the `.plg` and `VERSION` in `build.sh` in step; every bump needs a CHANGES entry. Never force-push or
-rewrite tags. CI (`ci.yml`) runs shellcheck, `php -l`, the version check and the build; `release.yml` builds
+rewrite tags. CI (`ci.yml`) runs `tests/run.sh` and the build; `release.yml` builds
 the release `.txz` on a `v*` tag, sets `pkgMD5` on `main` and publishes the GitHub Release.

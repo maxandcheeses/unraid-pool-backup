@@ -115,6 +115,8 @@ Unraid notifications, so they go wherever Settings → Notifications sends them:
 | Backup results | Errors only | Errors only, errors and completed runs, or none. Errors are sent as alerts. Jobs set to their own **Notifications** ignore this. |
 | Reminder importance | Alert | Pick the level your notification agents (email, Discord and so on) are set to forward. |
 
+Clicking a Pool Backup notification in the web UI opens the plugin's page; emails and agents get the link too.
+
 ## Command line
 
 ```
@@ -148,3 +150,9 @@ pool-backup apply-schedule           rewrite the cron entries from the jobs
 | `/var/log/pool-backup.log` | log (RAM, last 2000 lines); also in syslog with the tag `pool-backup` |
 
 Uninstalling keeps the job settings, and never touches backups or deleted files on disk.
+
+## Development
+
+`tests/run.sh` runs the checks and a full test in a throwaway Linux container (needs Docker); CI runs it on
+every push. `tests/smoke.sh <pool> <disk>` tests an installed copy on a real server using throwaway
+`pbtest-*` folders and `pbt-*` jobs, and removes them afterwards. See `AGENTS.md`.
