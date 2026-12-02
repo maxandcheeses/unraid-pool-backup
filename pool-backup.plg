@@ -7,7 +7,7 @@
 <!ENTITY pluginURL "https://raw.githubusercontent.com/maxandcheeses/unraid-pool-backup/main/pool-backup.plg">
 <!-- The .txz is attached as a GitHub Release asset (tag vVERSION), not committed to main. -->
 <!ENTITY pkgURL    "https://github.com/maxandcheeses/unraid-pool-backup/releases/download/v&version;/&name;-&version;-noarch.txz">
-<!ENTITY pkgMD5    "a76c0aa16e6bd7159ae0b236563e1f4c">
+<!ENTITY pkgMD5    "f326e314acea132710407156eb197ba1">
 ]>
 
 <PLUGIN name="&name;" author="&author;" version="&version;" pluginURL="&pluginURL;" launch="Settings/PoolBackup" icon="clone" min="6.12.0">
