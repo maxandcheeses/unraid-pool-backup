@@ -1,0 +1,927 @@
+Menu="Utilities"
+Title="Pool Backup"
+Icon="clone"
+Markdown="false"
+---
+<?php
+/* Settings -> User Utilities -> Pool Backup. Jobs live in /boot/config/plugins/pool-backup/jobs/<job>.cfg,
+ * read and written through include/exec.php. */
+$pbCsrf = $var['csrf_token'] ?? '';
+?>
+<style>
+#pool-backup dl { margin: 0.4em 0; }
+#pool-backup .pb-help { color: #888; font-size: 0.9em; margin-left: 0.5em; }
+#pool-backup .pb-section { margin-top: 1.5em; padding-top: 0.5em; border-top: 1px solid rgba(128,128,128,0.3); font-weight: bold; }
+#pool-backup .pb-ok { color: #3c3; } #pool-backup .pb-warn { color: #e0a000; } #pool-backup .pb-bad { color: #e05d44; }
+#pool-backup pre { white-space: pre-wrap; font-size: 0.9em; max-height: 22em; overflow: auto;
+                   background: rgba(128,128,128,0.08); padding: 0.6em; border-radius: 4px; margin: 0.4em 0; }
+#pool-backup input[type=text], #pool-backup input[type=number], #pool-backup select { max-width: 100%; }
+#pool-backup input.pb-wide { width: 340px; }
+/* Unraid makes selects 100% wide and stacks each dd as a flex column (which stretches width:auto items too):
+   size dropdowns to their content instead, at least as wide as the text boxes. */
+#pool-backup select { width: auto; min-width: 340px; align-self: flex-start; }
+#pool-backup .pb-sched select { min-width: 0; }
+#pool-backup #pb-link-job { min-width: 11em; }
+#pool-backup .pb-head { display: flex; align-items: center; gap: 1em; }
+#pool-backup .pb-head .pb-head-title { flex: 1; }
+#pool-backup .pb-head input[type=button] { margin: 0; font-weight: normal; }
+#pool-backup .pb-intro { margin: 0.4em 0 0.8em; color: #888; font-size: 0.9em; max-width: 60em; }
+#pool-backup .pb-card { border: 1px solid rgba(128,128,128,0.3); border-radius: 6px; margin: 0 0 12px; }
+#pool-backup .pb-card-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 8px 12px;
+                             border-bottom: 1px solid rgba(128,128,128,0.2); background: rgba(128,128,128,0.06); border-radius: 6px 6px 0 0; }
+#pool-backup .pb-card-title { flex: 1; min-width: 10em; display: flex; align-items: center; gap: 8px; font-size: 1.05em; }
+#pool-backup .pb-order { display: inline-flex; align-items: center; gap: 3px; flex: none; }
+#pool-backup .pb-order button { display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box;
+                                width: 22px; height: 22px; min-width: 0; margin: 0; padding: 0; letter-spacing: 0; text-transform: none;
+                                font-size: 11px; line-height: 1; cursor: pointer; background: none; color: inherit;
+                                border: 1px solid rgba(128,128,128,0.4); border-radius: 3px; box-shadow: none; }
+#pool-backup .pb-order button i { margin: 0; line-height: 1; }
+#pool-backup .pb-order button:hover:not(:disabled) { background: rgba(128,128,128,0.18); }
+#pool-backup .pb-order button:disabled { opacity: 0.3; cursor: default; }
+#pool-backup .pb-card-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+#pool-backup .pb-card-actions input[type=button], #pool-backup .pb-btn { margin: 0; min-width: 0; padding: 4px 12px; }
+#pool-backup .pb-card-grid { display: grid; grid-template-columns: minmax(0,2fr) minmax(0,1fr) minmax(0,1.6fr) minmax(0,1.6fr); }
+#pool-backup .pb-cell { padding: 8px 12px; min-width: 0; overflow-wrap: anywhere; }
+#pool-backup .pb-cell + .pb-cell { border-left: 1px solid rgba(128,128,128,0.15); }
+#pool-backup .pb-label { font-size: 0.8em; text-transform: uppercase; letter-spacing: 0.04em; color: #888; margin-bottom: 3px; }
+#pool-backup .pb-notes { padding: 6px 12px 8px; border-top: 1px solid rgba(128,128,128,0.15); }
+#pool-backup .pb-notes > div { margin: 2px 0; }
+@media (max-width: 1100px) {
+  #pool-backup .pb-card-grid { grid-template-columns: minmax(0,1fr) minmax(0,1fr); }
+  #pool-backup .pb-cell:nth-child(3) { border-left: 0; }
+  #pool-backup .pb-cell:nth-child(n+3) { border-top: 1px solid rgba(128,128,128,0.15); }
+}
+@media (max-width: 640px) {
+  #pool-backup .pb-card-grid { grid-template-columns: minmax(0,1fr); }
+  #pool-backup .pb-cell + .pb-cell { border-left: 0; border-top: 1px solid rgba(128,128,128,0.15); }
+}
+#pool-backup .pb-pill { font-size: 0.75em; padding: 1px 8px; border-radius: 10px; border: 1px solid currentColor; font-weight: normal; white-space: nowrap; }
+#pool-backup .pb-menu { position: relative; display: inline-block; }
+#pool-backup .pb-menu-list { display: none; position: absolute; right: 0; top: calc(100% + 4px); z-index: 100; min-width: 13em;
+                             border: 1px solid rgba(128,128,128,0.4); border-radius: 4px; box-shadow: 0 4px 16px rgba(0,0,0,0.3); padding: 4px 0; }
+#pool-backup .pb-menu.open .pb-menu-list { display: block; }
+#pool-backup .pb-menu-list a { display: block; padding: 6px 14px; cursor: pointer; white-space: nowrap; color: inherit; text-decoration: none; }
+#pool-backup .pb-menu-list a:hover { background: rgba(128,128,128,0.18); }
+#pool-backup .pb-menu-list a.pb-disabled { opacity: 0.45; pointer-events: none; }
+#pool-backup .pb-menu-list a.pb-danger { color: #e05d44; }
+#pool-backup .pb-menu-list hr { margin: 4px 0; border: 0; border-top: 1px solid rgba(128,128,128,0.25); }
+#pool-backup form dd .pb-help, #pool-backup .pb-dlg-opts dd .pb-help { display: block; margin: 3px 0 0; }
+#pool-backup form dd .pb-help:empty { display: none; }
+#pool-backup #pb-editor { border: 1px solid rgba(128,128,128,0.3); border-radius: 6px; padding: 0 12px 8px; margin: 8px 0 12px; }
+#pool-backup #pb-editor .pb-section { border-top: 0; margin-top: 0.6em; }
+#pool-backup .pb-unit { display: inline-flex; align-items: center; gap: 8px; }
+#pool-backup .pb-unit input { margin: 0; }
+#pool-backup .pb-buttons { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+#pool-backup .pb-buttons input[type=button] { width: auto; min-width: 8em; margin: 0; }
+#pool-backup pre { font-family: monospace; }
+#pool-backup .pb-sub { color: #888; font-size: 0.9em; }
+#pool-backup .pb-path { font-family: monospace; font-size: 0.95em; }
+#pool-backup #pb-editor { display: none; }
+#pool-backup .pb-sched { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+#pool-backup .pb-sched select, #pool-backup .pb-sched input { width: auto; margin: 0; }
+#pool-backup .pb-sched .pb-mode { min-width: 9em; }
+#pool-backup .pb-sched .pb-time { border: 0; border-bottom: 1px solid currentColor; border-radius: 0; background: transparent;
+                                  color: inherit; font: inherit; padding: 5px; box-sizing: border-box; }
+#pool-backup .pb-out-head { margin-top: 0.8em; }
+#pool-backup .pb-modal { position: fixed; inset: 0; z-index: 9000; background: rgba(0,0,0,0.55); display: none;
+                         align-items: center; justify-content: center; }
+#pool-backup .pb-modal.open { display: flex; }
+#pool-backup .pb-dialog { width: min(1100px, 94vw); max-height: 88vh; display: flex; flex-direction: column; border-radius: 6px;
+                          box-shadow: 0 10px 40px rgba(0,0,0,0.5); border: 1px solid rgba(128,128,128,0.35); }
+#pool-backup .pb-dlg-head { display: flex; align-items: center; gap: 1em; padding: 12px 16px; border-bottom: 1px solid rgba(128,128,128,0.3); }
+#pool-backup .pb-dlg-head h3 { margin: 0; font-size: 1.15em; flex: 1; }
+#pool-backup .pb-dlg-x { cursor: pointer; font-size: 1.3em; opacity: 0.7; background: none; border: 0; color: inherit; padding: 0 4px; min-width: 0; margin: 0; }
+#pool-backup .pb-dlg-x:hover { opacity: 1; }
+#pool-backup .pb-dlg-opts { padding: 10px 16px 0; }
+#pool-backup .pb-dlg-opts dl { margin: 0.25em 0; }
+#pool-backup .pb-dlg-tools { padding: 8px 16px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; border-bottom: 1px solid rgba(128,128,128,0.2); }
+#pool-backup .pb-dlg-tools input[type=button] { margin: 0; padding: 4px 10px; min-width: 0; }
+#pool-backup .pb-dlg-body { overflow: auto; padding: 6px 16px; flex: 1; min-height: 12em; }
+#pool-backup .pb-dlg-foot { padding: 10px 16px; border-top: 1px solid rgba(128,128,128,0.3); display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+#pool-backup .pb-dlg-foot .pb-r-sel { flex: 1; min-width: 14em; }
+#pool-backup .pb-dlg-foot input[type=button] { margin: 0; }
+/* Deleted files: the selection summary on its own row; Empty all runs (not about the selection) apart on the left. */
+#pool-backup .pb-dlg-foot-rows { flex-direction: column; align-items: stretch; }
+#pool-backup .pb-foot-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+#pool-backup .pb-foot-right { margin-left: auto; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+#pool-backup ul.pb-tree { list-style: none; margin: 0; padding-left: 1.4em; }
+#pool-backup .pb-dlg-body > ul.pb-tree { padding-left: 0; }
+#pool-backup ul.pb-tree li { margin: 0; }
+#pool-backup .pb-node { display: flex; align-items: center; gap: 6px; padding: 2px 4px; border-radius: 3px; white-space: nowrap; }
+#pool-backup .pb-node:hover { background: rgba(128,128,128,0.12); }
+#pool-backup .pb-node input[type=checkbox] { margin: 0; }
+#pool-backup .pb-tw { width: 1em; text-align: center; cursor: pointer; opacity: 0.8; flex-shrink: 0; }
+#pool-backup .pb-name { overflow: hidden; text-overflow: ellipsis; }
+#pool-backup li.pb-dir > .pb-node .pb-name { cursor: pointer; }
+#pool-backup .pb-meta { color: #888; font-size: 0.88em; margin-left: auto; padding-left: 1.5em; }
+#pool-backup li.pb-dir > ul.pb-tree { display: none; }
+#pool-backup li.pb-dir.pb-open > ul.pb-tree { display: block; }
+#pool-backup li.pb-untracked > .pb-node { opacity: 0.85; }
+#pool-backup li.pb-run > .pb-node .pb-name { font-weight: bold; }
+#pool-backup .pb-badge { font-size: 0.8em; padding: 0 6px; border-radius: 8px; border: 1px solid currentColor; }
+</style>
+
+<div id="pool-backup">
+<div class="pb-section pb-head"><span class="pb-head-title">Backup jobs</span><input type="button" id="pb-add" value="Add job"></div>
+<div class="pb-intro">Each job keeps a folder on another disk an exact copy of one share on a pool.
+  Files deleted or overwritten on the pool are moved to a dated folder in the job's deleted-files folder instead of being removed.</div>
+<div id="pb-jobs"><div class="pb-sub">loading...</div></div>
+
+<div class="pb-out-head" id="pb-out-head" style="display:none"><b id="pb-out-title"></b>
+  <input type="button" id="pb-out-hide" value="Hide" style="margin-left:1em;font-weight:normal"></div>
+<pre id="pb-output" style="display:none"></pre>
+
+<form id="pb-editor" onsubmit="return false">
+<div class="pb-section" id="pb-editor-title">Add job</div>
+<input type="hidden" name="NEW" value="1">
+<dl><dt>Job name:</dt><dd><input type="text" name="JOB" class="pb-wide" maxlength="40" placeholder="e.g. movies">
+  <span class="pb-help">lowercase letters, digits, - and _; can't be changed later</span></dd></dl>
+<dl><dt>Enabled:</dt><dd><select name="ENABLED"><option value="yes">Yes</option><option value="no">No (paused: not run by its schedule or links)</option></select></dd></dl>
+<dl><dt>Source pool:</dt><dd><select name="SRC_POOL"></select></dd></dl>
+<dl><dt>Share on the pool:</dt><dd><select name="SRC_SHARE"></select>
+  <span class="pb-help">a top-level folder of the pool</span></dd></dl>
+<dl><dt>Back up to:</dt><dd><select name="DEST_DISK"></select>
+  <span class="pb-help">an array disk (protected by parity) or another pool</span></dd></dl>
+<dl><dt>Backup folder:</dt><dd><input type="text" name="DEST_PATH" class="pb-wide">
+  <span class="pb-help" id="pb-dest-full"></span></dd></dl>
+<dl><dt>Deleted-files folder:</dt><dd><input type="text" name="DELETED_PATH" class="pb-wide">
+  <span class="pb-help" id="pb-del-full"></span></dd></dl>
+<dl><dt>Run:</dt><dd><span class="pb-sched" data-field="SCHEDULE" data-modes="disabled daily weekly custom"></span></dd></dl>
+<dl><dt>Also run:</dt><dd><select name="LINK_MODE">
+  <option value="none">Only on this job's own schedule</option>
+  <option value="after">After another job finishes (in sequence)</option>
+  <option value="after-ok">After another job succeeds (in sequence)</option>
+  <option value="with">At the same time as another job (in parallel)</option></select>
+  <select name="LINK_JOB" id="pb-link-job"></select>
+  <span class="pb-help" id="pb-link-help"></span></dd></dl>
+<dl><dt>Change limit:</dt><dd><span class="pb-unit"><input type="number" name="MAX_CHANGES" min="0" max="9999999" style="width:7em"> files</span>
+  <span class="pb-help">a run that would delete or replace more files than this stops and notifies you; 0 = no limit</span></dd></dl>
+<dl><dt>Auto-delete after:</dt><dd><span class="pb-unit"><input type="number" name="RETENTION_DAYS" min="0" max="9999" style="width:7em"> days</span>
+  <span class="pb-help">deleted-files runs older than this are removed; 0 = keep until you empty them</span></dd></dl>
+<dl><dt>Reminder:</dt><dd><span class="pb-sched" data-field="REMIND_SCHEDULE" data-modes="disabled weekly monthly custom"></span>
+  <span class="pb-help">notify me while the deleted-files folder has anything in it</span></dd></dl>
+<dl><dt>&nbsp;</dt><dd><div class="pb-buttons"><input type="button" id="pb-save" value="Save job"><input type="button" id="pb-cancel" value="Cancel">
+  <span id="pb-saved" class="pb-sub"></span></div></dd></dl>
+</form>
+
+<div class="pb-modal" id="pb-restore" role="dialog" aria-modal="true" aria-labelledby="pb-r-title">
+<div class="pb-dialog" id="pb-r-dialog">
+  <div class="pb-dlg-head"><h3 id="pb-r-title">Restore</h3><button type="button" class="pb-dlg-x" id="pb-r-x" title="Close (Esc)">&times;</button></div>
+  <div class="pb-dlg-opts">
+    <dl><dt>Restore from:</dt><dd><select id="pb-r-src"></select></dd></dl>
+    <dl><dt>Contents:</dt><dd><span id="pb-r-info"></span></dd></dl>
+    <dl><dt>Restore to:</dt><dd><span class="pb-path" id="pb-r-pool"></span>
+      <span class="pb-help">each item goes back to the same path on the pool</span></dd></dl>
+    <dl><dt>If a file is already on the pool:</dt><dd><select id="pb-r-overwrite">
+      <option value="no">Skip it (keep the pool's version)</option>
+      <option value="yes">Overwrite it with the restored version</option></select></dd></dl>
+    <dl id="pb-r-remove-row"><dt>After restoring:</dt><dd><select id="pb-r-remove">
+      <option value="yes">Remove restored files from the deleted-files folder</option>
+      <option value="no">Keep the files in the deleted-files folder</option></select>
+      <span class="pb-help">files skipped because they are already on the pool always stay</span></dd></dl>
+  </div>
+  <div class="pb-dlg-tools">
+    <input type="button" id="pb-r-refresh" value="Refresh" title="Reload the sources and the tree, keeping your ticks and open folders">
+    <input type="button" id="pb-r-expand" value="Expand all">
+    <input type="button" id="pb-r-collapse" value="Collapse all">
+    <input type="button" id="pb-r-missing" value="Select missing" title="Tick every file that is not on the pool now">
+    <input type="button" id="pb-r-none" value="Select none">
+  </div>
+  <div class="pb-dlg-body" id="pb-r-tree">loading...</div>
+  <div class="pb-dlg-foot">
+    <div class="pb-r-sel" id="pb-r-sel"></div>
+    <input type="button" id="pb-r-close" value="Close">
+    <input type="button" id="pb-r-everything" value="Restore everything">
+    <input type="button" id="pb-r-go" value="Restore selected" disabled>
+  </div>
+</div>
+</div>
+
+<div class="pb-modal" id="pb-deleted" role="dialog" aria-modal="true" aria-labelledby="pb-d-title">
+<div class="pb-dialog">
+  <div class="pb-dlg-head"><h3 id="pb-d-title">Deleted files</h3><button type="button" class="pb-dlg-x" title="Close (Esc)">&times;</button></div>
+  <div class="pb-dlg-opts">
+    <dl><dt>Folder:</dt><dd><span class="pb-path" id="pb-d-path"></span>
+      <span class="pb-help" id="pb-d-keep"></span></dd></dl>
+    <dl><dt>Contents:</dt><dd><span id="pb-d-info"></span></dd></dl>
+  </div>
+  <div class="pb-dlg-tools">
+    <input type="button" id="pb-d-refresh" value="Refresh" title="Reload the tree, keeping your ticks and open folders">
+    <input type="button" id="pb-d-expand" value="Expand all">
+    <input type="button" id="pb-d-collapse" value="Collapse all">
+    <input type="button" id="pb-d-none" value="Select none">
+  </div>
+  <div class="pb-dlg-body" id="pb-d-tree"></div>
+  <div class="pb-dlg-foot pb-dlg-foot-rows">
+    <div class="pb-r-sel" id="pb-d-sel"></div>
+    <div class="pb-foot-row">
+      <input type="button" id="pb-d-empty" value="Empty all runs" title="Permanently delete every run, whatever is ticked">
+      <div class="pb-foot-right">
+        <input type="button" id="pb-d-close" value="Close">
+        <input type="button" id="pb-d-restore" value="Restore selected..." disabled title="Open the selection in Restore (items from one run at a time)">
+        <input type="button" id="pb-d-delete" value="Delete selected permanently" disabled>
+      </div>
+    </div>
+  </div>
+</div>
+</div>
+
+<form id="pb-global" onsubmit="return false">
+<div class="pb-section">Notifications</div>
+<dl><dt>Backup results:</dt><dd><select name="NOTIFY">
+  <option value="errors">Errors only</option><option value="all">Errors and completed runs</option><option value="none">None</option></select></dd></dl>
+<dl><dt>Reminder importance:</dt><dd><select name="REMIND_LEVEL">
+  <option value="alert">Alert</option><option value="warning">Warning</option><option value="normal">Notice</option></select>
+  <span class="pb-help">Settings &rarr; Notifications decides which importance levels reach email or agents such as Discord</span></dd></dl>
+<dl><dt>&nbsp;</dt><dd><div class="pb-buttons"><input type="button" id="pb-save-global" value="Apply"><span id="pb-global-saved" class="pb-sub"></span></div></dd></dl>
+</form>
+
+<div class="pb-section">Recent log
+  <input type="button" id="pb-clear-log" value="Clear" style="margin-left:1em;font-weight:normal"></div>
+<pre id="pb-log">-</pre>
+</div>
+
+<script>
+(function() {
+  var URL = '/plugins/pool-backup/include/exec.php', CSRF = <?= json_encode($pbCsrf) ?>;
+  var $ed = $('#pb-editor'), $g = $('#pb-global'), state = null, shownJob = null, pollTimer = null, restoreWatch = null;
+  function esc(s) { return $('<div>').text(s == null ? '' : String(s)).html(); }
+  function human(b) {
+    b = +b || 0; var u = ['B', 'KB', 'MB', 'GB', 'TB', 'PB'], i = 0;
+    while (b >= 1024 && i < u.length - 1) { b /= 1024; i++; }
+    return (i ? b.toFixed(1) : b) + ' ' + u[i];
+  }
+
+  /* ---------- schedule widgets (one per .pb-sched element) ---------- */
+  var DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+  var MODE_LABEL = {disabled: 'Disabled', daily: 'Daily', weekly: 'Weekly', monthly: 'Monthly', custom: 'Custom (cron)'};
+  $ed.find('.pb-sched').each(function() {
+    var $w = $(this), modes = $w.data('modes').split(' '), h = '<select class="pb-mode">';
+    modes.forEach(function(m) { h += '<option value="' + m + '">' + MODE_LABEL[m] + '</option>'; });
+    h += '</select><select class="pb-wday">';
+    DAYS.forEach(function(d, i) { h += '<option value="' + i + '">' + d + '</option>'; });
+    h += '</select><select class="pb-mday">';
+    for (var i = 1; i <= 28; i++) h += '<option value="' + i + '">day ' + i + '</option>';
+    h += '</select><input type="time" class="pb-time"><input type="text" class="pb-cron" placeholder="m h dom mon dow" style="width:12em">' +
+         '<input type="hidden" name="' + $w.data('field') + '">';
+    $w.html(h);
+    $w.find('.pb-mode').on('change', function() {
+      if ($(this).val() === 'custom' && !$w.find('.pb-cron').val()) $w.find('.pb-cron').val(schedGet($w, true));
+      if (!$w.find('.pb-time').val()) $w.find('.pb-time').val('03:00');
+      schedShow($w);
+    });
+  });
+  function schedShow($w) {
+    var m = $w.find('.pb-mode').val();
+    $w.find('.pb-time').toggle(m === 'daily' || m === 'weekly' || m === 'monthly');
+    $w.find('.pb-wday').toggle(m === 'weekly');
+    $w.find('.pb-mday').toggle(m === 'monthly');
+    $w.find('.pb-cron').toggle(m === 'custom');
+  }
+  function schedSet($w, s) {
+    var f = (s || '').trim().split(/\s+/), mode = 'custom', modes = $w.data('modes').split(' ');
+    if (!s || s === 'disabled') mode = 'disabled';
+    else if (f.length === 5 && /^\d+$/.test(f[0]) && /^\d+$/.test(f[1]) && f[3] === '*') {
+      if (f[2] === '*' && f[4] === '*') mode = 'daily';
+      else if (f[2] === '*' && /^[0-6]$/.test(f[4])) { mode = 'weekly'; $w.find('.pb-wday').val(f[4]); }
+      else if (/^\d+$/.test(f[2]) && +f[2] >= 1 && +f[2] <= 28 && f[4] === '*') { mode = 'monthly'; $w.find('.pb-mday').val(f[2]); }
+      if (mode !== 'custom') $w.find('.pb-time').val(('0' + f[1]).slice(-2) + ':' + ('0' + f[0]).slice(-2));
+    }
+    if (modes.indexOf(mode) < 0) mode = 'custom';
+    $w.find('.pb-mode').val(mode); $w.find('.pb-cron').val(s === 'disabled' ? '' : s); schedShow($w);
+  }
+  function schedGet($w, ignoreCustom) {
+    var m = $w.find('.pb-mode').val(), t = ($w.find('.pb-time').val() || '03:00').split(':');
+    var hm = parseInt(t[1], 10) + ' ' + parseInt(t[0], 10);
+    if (m === 'daily') return hm + ' * * *';
+    if (m === 'weekly') return hm + ' * * ' + $w.find('.pb-wday').val();
+    if (m === 'monthly') return hm + ' ' + $w.find('.pb-mday').val() + ' * *';
+    if (m === 'custom' && !ignoreCustom) return $w.find('.pb-cron').val().trim();
+    return m === 'custom' ? hm + ' * * *' : 'disabled';
+  }
+  function schedText(s) {
+    if (!s || s === 'disabled') return 'off';
+    var f = s.split(/\s+/), t = ('0' + f[1]).slice(-2) + ':' + ('0' + f[0]).slice(-2);
+    if (f.length === 5 && /^\d+$/.test(f[0]) && /^\d+$/.test(f[1]) && f[3] === '*') {
+      if (f[2] === '*' && f[4] === '*') return 'daily ' + t;
+      if (f[2] === '*' && /^[0-6]$/.test(f[4])) return DAYS[f[4]] + 's ' + t;
+      if (/^\d+$/.test(f[2]) && f[4] === '*') return 'monthly, day ' + f[2] + ' ' + t;
+    }
+    return s;
+  }
+
+  /* ---------- server calls ---------- */
+  function post(action, data, done) {
+    return $.ajax({url: URL, type: 'POST', dataType: 'json', data: $.extend({action: action, csrf_token: CSRF}, data || {})})
+      .done(done)
+      .fail(function(x) {
+        var e = (x.responseJSON && x.responseJSON.error) || x.statusText || 'request failed';
+        swal({title: 'Pool Backup', text: e, type: 'error'});
+        $('#pb-saved, #pb-global-saved').text('');
+      });
+  }
+  function load() { $.getJSON(URL, {action: 'status'}, render); }
+  function loadShares(pool, selected) {
+    var $s = $ed.find('[name=SRC_SHARE]').html('<option value="">loading...</option>');
+    $.getJSON(URL, {action: 'shares', pool: pool}, function(d) {
+      var h = d.shares.length ? '<option value="">- choose -</option>' : '<option value="">(no folders on this pool)</option>';
+      d.shares.forEach(function(s) { h += '<option>' + esc(s) + '</option>'; });
+      if (selected && d.shares.indexOf(selected) < 0) h += '<option>' + esc(selected) + '</option>';
+      $s.html(h).val(selected || ''); pathHints();
+    });
+  }
+
+  /* ---------- rendering ---------- */
+  function lastRun(j) {
+    var s = j.state;
+    if (j.running) return '<span class="pb-warn"><i class="fa fa-refresh fa-spin"></i> running</span>';
+    if (!s.LAST_RUN) return '<span class="pb-sub">never</span>';
+    var cls = s.LAST_RESULT === 'ok' ? 'pb-ok' : 'pb-bad';
+    var h = '<span class="' + cls + '">' + esc(s.LAST_RESULT === 'ok' ? 'OK' : 'FAILED') + '</span> ' + esc(s.LAST_RUN) +
+            '<div class="pb-sub">' + esc(s.LAST_SUMMARY) + '</div>';
+    if (s.LAST_RESULT !== 'ok' && s.LAST_OK) h += '<div class="pb-sub">last OK: ' + esc(s.LAST_OK) + '</div>';
+    if (s.LAST_RESULT === 'failed' && /more than the limit/.test(s.LAST_SUMMARY))
+      h += '<div><input type="button" class="pb-force" data-job="' + esc(j.name) + '" value="Run with Force"></div>';
+    return h;
+  }
+  function deletedCell(j) {
+    var d = j.deleted, c = j.config, keep = +c.RETENTION_DAYS ? 'auto-delete after ' + c.RETENTION_DAYS + ' days' : 'kept until emptied';
+    var h = d.runs ? esc(human(d.bytes)) + ' in ' + d.runs + ' run' + (d.runs > 1 ? 's' : '') +
+      '<div class="pb-sub">' + esc(d.oldest) + (d.runs > 1 ? ' to ' + esc(d.newest) : '') + '</div>' : '<span class="pb-sub">empty</span>';
+    h += '<div class="pb-sub">' + keep + '; reminder ' + esc(schedText(c.REMIND_SCHEDULE)) + '</div>';
+    var u = d.untracked;
+    if (u && u.count) {
+      h += '<div class="pb-warn" title="Only dated run folders (YYYY-MM-DD_HHMMSS) are managed by Pool Backup">' +
+        '<i class="fa fa-exclamation-triangle"></i> ' + u.count + ' untracked item' + (u.count > 1 ? 's' : '') +
+        ' (' + esc(human(u.bytes)) + '): ' + esc(u.names.join(', ')) + (u.count > u.names.length ? ', ...' : '') +
+        '<div class="pb-sub">Empty deleted and auto-delete leave these alone; remove them by hand.</div></div>';
+    }
+    return h;
+  }
+  var LINK_TEXT = {after: 'after %s finishes', 'after-ok': 'after %s succeeds', 'with': 'together with %s'};
+  function followersOf(name) {   // jobs linked to this one: they start when it runs
+    return state.jobs.filter(function(o) { return o.config.LINK_MODE !== 'none' && o.config.LINK_JOB === name; });
+  }
+  function linkCell(j) {
+    // Own schedule first; a linked job without one runs "only" through the link.
+    var c = j.config, f = followersOf(j.name), own = c.SCHEDULE && c.SCHEDULE !== 'disabled';
+    var h = own || c.LINK_MODE === 'none' ? esc(schedText(c.SCHEDULE)) : '';
+    if (c.LINK_MODE !== 'none') {
+      var gone = !job(c.LINK_JOB);
+      h += '<div class="' + (gone ? 'pb-warn' : '') + '"><i class="fa fa-link"></i> ' + (own ? 'also ' : 'only ') +
+        esc(LINK_TEXT[c.LINK_MODE].replace('%s', c.LINK_JOB)) + (gone ? ' (no such job)' : '') + '</div>';
+    }
+    if (f.length) h += '<div class="pb-sub">then starts ' + f.map(function(o) {
+      return esc(o.name) + ' (' + (o.config.LINK_MODE === 'with' ? 'in parallel' : 'in sequence') + (o.config.ENABLED === 'yes' ? '' : ', paused') + ')';
+    }).join(', ') + '</div>';
+    return h;
+  }
+  function statusPill(j) {
+    var s = j.state;
+    if (j.running) return '<span class="pb-pill pb-warn"><i class="fa fa-refresh fa-spin"></i> running</span>';
+    if (j.problem) return '<span class="pb-pill pb-bad">needs attention</span>';
+    if (s.LAST_RESULT === 'failed') return '<span class="pb-pill pb-bad">last run failed</span>';
+    if (s.LAST_RESULT === 'ok') return '<span class="pb-pill pb-ok">OK</span>';
+    return '<span class="pb-pill pb-sub">never run</span>';
+  }
+  function jobCard(j, i, all) {
+    var c = j.config, notes = '', busy = j.running, blocked = j.running || !!j.problem;
+    if (j.problem) notes += '<div class="pb-bad"><i class="fa fa-times-circle"></i> ' + esc(j.problem) + '</div>';
+    if (!j.mounted.src) notes += '<div class="pb-warn"><i class="fa fa-exclamation-triangle"></i> pool ' + esc(c.SRC_POOL) + ' is not mounted</div>';
+    if (!j.mounted.dst) notes += '<div class="pb-warn"><i class="fa fa-exclamation-triangle"></i> ' + esc(c.DEST_DISK) + ' is not mounted</div>';
+    if (j.others.length) notes += '<div class="pb-warn"><i class="fa fa-exclamation-triangle"></i> The ' + esc(c.SRC_SHARE) +
+      ' share also has a folder on ' + esc(j.others.join(', ')) + ': files deleted from the pool still show in the share until those copies are removed.</div>';
+    function item(act, label, off, cls) {
+      return '<a class="pb-act' + (cls ? ' ' + cls : '') + (off ? ' pb-disabled' : '') + '" data-act="' + act + '">' + label + '</a>';
+    }
+    return '<div class="pb-card" data-job="' + esc(j.name) + '">' +
+      '<div class="pb-card-head">' +
+        '<div class="pb-card-title">' + (all.length > 1 ? '<span class="pb-order">' +
+            '<button type="button" class="pb-move" data-dir="up" title="Move up"' + (i ? '' : ' disabled') + '><i class="fa fa-chevron-up"></i></button>' +
+            '<button type="button" class="pb-move" data-dir="down" title="Move down"' + (i < all.length - 1 ? '' : ' disabled') + '><i class="fa fa-chevron-down"></i></button>' +
+          '</span>' : '') +
+          '<b>' + esc(j.name) + '</b>' + statusPill(j) +
+          (c.ENABLED === 'yes' ? '' : '<span class="pb-pill pb-sub" title="Not started by its schedule or by linked jobs. Run now still works.">paused</span>') + '</div>' +
+        '<div class="pb-card-actions">' +
+          '<input type="button" class="pb-act" data-act="run" value="Run now"' + (blocked ? ' disabled' : '') + '>' +
+          '<input type="button" class="pb-act" data-act="restore" value="Restore"' + (blocked ? ' disabled' : '') + '>' +
+          '<input type="button" class="pb-act" data-act="edit" value="Edit"' + (busy ? ' disabled' : '') + '>' +
+          '<div class="pb-menu"><input type="button" class="pb-menu-btn" value="More &#9662;">' +
+            '<div class="pb-menu-list">' +
+              item('dry-run', '<i class="fa fa-eye fa-fw"></i> Dry run', blocked) +
+              item('output', '<i class="fa fa-terminal fa-fw"></i> ' + (shownJob === j.name ? 'Hide output' : 'Show output'), false) +
+              '<hr>' +
+              item('empty', '<i class="fa fa-trash-o fa-fw"></i> Empty deleted files&hellip;', busy || !j.deleted.runs) +
+              item('delete', '<i class="fa fa-times fa-fw"></i> Delete job&hellip;', busy, 'pb-danger') +
+            '</div></div>' +
+        '</div>' +
+      '</div>' +
+      '<div class="pb-card-grid">' +
+        '<div class="pb-cell"><div class="pb-label">Backs up</div>' +
+          '<div class="pb-path">' + esc(j.paths.src) + '</div><div class="pb-path">&rarr; ' + esc(j.paths.dst) + '</div></div>' +
+        '<div class="pb-cell"><div class="pb-label">Schedule</div>' + linkCell(j) +
+          (+c.MAX_CHANGES ? '<div class="pb-sub">stops above ' + esc(c.MAX_CHANGES) + ' changes</div>' : '<div class="pb-sub">no change limit</div>') + '</div>' +
+        '<div class="pb-cell"><div class="pb-label">Last run</div>' + lastRun(j) + '</div>' +
+        '<div class="pb-cell"><div class="pb-label">Deleted files</div>' + deletedCell(j) +
+          '<div class="pb-sub pb-path">' + esc(j.paths.del) + '</div>' +
+          '<input type="button" class="pb-act pb-btn" data-act="deleted" value="Browse deleted files" style="margin-top:6px"' +
+            (j.deleted.runs || (j.deleted.untracked && j.deleted.untracked.count) ? '' : ' disabled') + '></div>' +
+      '</div>' +
+      (notes ? '<div class="pb-notes">' + notes + '</div>' : '') +
+    '</div>';
+  }
+  function render(d) {
+    state = d;
+    $g.find('[name=NOTIFY]').val(d.global.NOTIFY); $g.find('[name=REMIND_LEVEL]').val(d.global.REMIND_LEVEL);
+    var anyRunning = d.jobs.some(function(j) { return j.running; });
+    if (restoreWatch) restoreResult(d);
+    $('#pb-jobs').html(d.jobs.length ? d.jobs.map(jobCard).join('') : '<div class="pb-sub">No jobs yet. Use Add job.</div>');
+    menuTheme();
+    if (shownJob) showOutput(shownJob);
+    $('#pb-log').text(d.log.length ? d.log.slice().reverse().join('\n') : '(empty)');
+    $('#pb-clear-log').prop('disabled', !d.log.length);
+    clearTimeout(pollTimer);
+    if (anyRunning) pollTimer = setTimeout(load, 4000);
+  }
+  // When a restore started from the popup finishes, say what it did.
+  function restoreResult(d) {
+    var w = d.jobs.filter(function(j) { return j.name === restoreWatch; })[0];
+    if (!w) { restoreWatch = null; return; }
+    if (w.running) return;
+    restoreWatch = null;
+    var lines = (w.output || '').split('\n').filter(function(l) { return l.trim(); });
+    var failed = lines.some(function(l) { return /ERROR|cannot restore|not found|already running/.test(l); });
+    var nothing = lines.filter(function(l) { return /^Nothing to restore/.test(l); })[0];
+    var done = lines.filter(function(l) { return /restored \d+ of \d+ file/.test(l); })[0] || lines[lines.length - 1] || '';
+    var rem = lines.filter(function(l) { return /^removed \d+ restored file/.test(l); })[0];
+    if (rem) done += '\n\n' + rem;
+    setTimeout(function() {
+      swal({title: failed ? 'Restore failed' : nothing ? 'Nothing to restore' : 'Restore finished',
+            text: failed ? lines[lines.length - 1] : nothing || done,
+            type: failed ? 'error' : nothing ? 'info' : 'success'});
+    }, 300);
+  }
+  function pageColors() {
+    var bg = getComputedStyle(document.body).backgroundColor;
+    if (!bg || /rgba\(0, 0, 0, 0\)|transparent/.test(bg)) bg = getComputedStyle(document.documentElement).backgroundColor || '#fff';
+    return {background: bg, color: getComputedStyle(document.body).color};
+  }
+  function menuTheme() { $('#pb-jobs .pb-menu-list').css(pageColors()); }
+  // "More" menus: one open at a time; close on outside click or Esc.
+  $('#pb-jobs').on('click', '.pb-menu-btn', function(e) {
+    e.stopPropagation();
+    var $m = $(this).closest('.pb-menu'), was = $m.hasClass('open');
+    $('#pb-jobs .pb-menu.open').removeClass('open');
+    $m.toggleClass('open', !was);
+  });
+  $(document).on('click.poolbackupmenu', function() { $('#pb-jobs .pb-menu.open').removeClass('open'); });
+  $(document).on('keydown.poolbackupmenu', function(e) { if (e.key === 'Escape') $('#pb-jobs .pb-menu.open').removeClass('open'); });
+  function job(name) { return (state.jobs || []).filter(function(j) { return j.name === name; })[0]; }
+  function outputLabel() {   // the More menu says Hide output for the job whose output is showing
+    $('#pb-jobs .pb-card').each(function() {
+      var on = this.getAttribute('data-job') === shownJob;
+      $(this).find('.pb-act[data-act=output]').html('<i class="fa fa-terminal fa-fw"></i> ' + (on ? 'Hide output' : 'Show output'));
+    });
+  }
+  $('#pb-out-hide').on('click', function() { hideOutput(); });
+  function hideOutput() { shownJob = null; $('#pb-out-head, #pb-output').hide(); outputLabel(); }
+  function showOutput(name) {
+    var j = job(name);
+    if (!j) return hideOutput();
+    shownJob = name;
+    $('#pb-out-title').text('Output: ' + name + (j.running ? ' (running...)' : ''));
+    $('#pb-out-head').show();
+    $('#pb-output').show().text(j.output || '(no output yet - output appears here for runs started from this page)');
+    outputLabel();
+  }
+
+
+  /* ---------- editor ---------- */
+  function fillSelect($s, list, val, blank) {
+    var h = blank ? '<option value="">' + blank + '</option>' : '';
+    list.forEach(function(v) { h += '<option>' + esc(v) + '</option>'; });
+    if (val && list.indexOf(val) < 0) h += '<option>' + esc(val) + '</option>';
+    $s.html(h).val(val || '');
+  }
+  function pathHints() {
+    var share = $ed.find('[name=SRC_SHARE]').val() || '<share>', disk = $ed.find('[name=DEST_DISK]').val() || '<disk>';
+    var dest = $ed.find('[name=DEST_PATH]').val().replace(/^\/+|\/+$/g, '') || 'backups/' + share;
+    var del = $ed.find('[name=DELETED_PATH]').val().replace(/^\/+|\/+$/g, '') || dest + '-deleted';
+    $ed.find('[name=DEST_PATH]').attr('placeholder', 'backups/' + share);
+    $ed.find('[name=DELETED_PATH]').attr('placeholder', dest + '-deleted');
+    $('#pb-dest-full').text('/mnt/' + disk + '/' + dest);
+    $('#pb-del-full').text('/mnt/' + disk + '/' + del);
+  }
+  function openEditor(j) {
+    var c = j ? j.config : {ENABLED: 'yes', SRC_POOL: '', SRC_SHARE: '', DEST_DISK: '', DEST_PATH: '', DELETED_PATH: '',
+      SCHEDULE: '0 3 * * *', MAX_CHANGES: '200', RETENTION_DAYS: '0', REMIND_SCHEDULE: '0 9 1 * *', LINK_MODE: 'none', LINK_JOB: ''};
+    $('#pb-editor-title').text(j ? 'Edit job: ' + j.name : 'Add job');
+    $ed.find('[name=NEW]').val(j ? '' : '1');
+    $ed.find('[name=JOB]').val(j ? j.name : '').prop('readonly', !!j);
+    $ed.find('[name=ENABLED]').val(c.ENABLED);
+    fillSelect($ed.find('[name=SRC_POOL]'), state.pools, c.SRC_POOL, '- choose -');
+    fillSelect($ed.find('[name=DEST_DISK]'), state.dests, c.DEST_DISK, '- choose -');
+    ['DEST_PATH', 'DELETED_PATH', 'MAX_CHANGES', 'RETENTION_DAYS'].forEach(function(k) { $ed.find('[name=' + k + ']').val(c[k]); });
+    schedSet($ed.find('[data-field=SCHEDULE]'), c.SCHEDULE);
+    schedSet($ed.find('[data-field=REMIND_SCHEDULE]'), c.REMIND_SCHEDULE);
+    fillSelect($ed.find('[name=LINK_JOB]'), state.jobs.map(function(o) { return o.name; }).filter(function(n) { return !j || n !== j.name; }),
+               c.LINK_JOB, '- choose a job -');
+    $ed.find('[name=LINK_MODE]').val(c.LINK_MODE || 'none'); linkHint();
+    if (c.SRC_POOL) loadShares(c.SRC_POOL, c.SRC_SHARE); else $ed.find('[name=SRC_SHARE]').html('<option value="">choose a pool first</option>');
+    $('#pb-saved').text('');
+    modalClose(); $ed.show(); pathHints();
+    $('html, body').animate({scrollTop: $ed.offset().top - 60}, 200);
+  }
+  // Linked jobs: the job picker only shows when a link is chosen; the hint says what will happen.
+  function linkHint() {
+    var mode = $ed.find('[name=LINK_MODE]').val(), other = $ed.find('[name=LINK_JOB]').val() || 'the other job', h = '';
+    $('#pb-link-job').toggle(mode !== 'none');
+    if (mode === 'with') h = 'starts when ' + other + ' starts and runs alongside it';
+    else if (mode === 'after') h = 'starts when ' + other + ' finishes, whether it succeeded or failed';
+    else if (mode === 'after-ok') h = 'starts when ' + other + ' finishes, only if it succeeded';
+    if (h) h += '; set Run to Disabled to start this job only this way';
+    else h = 'jobs on their own schedules run independently, in parallel if their times overlap';
+    $('#pb-link-help').text(h);
+  }
+  $ed.on('change', '[name=LINK_MODE], [name=LINK_JOB]', linkHint);
+  $ed.on('change', '[name=SRC_POOL]', function() { loadShares($(this).val(), ''); });
+  $ed.on('change input', '[name=SRC_SHARE], [name=DEST_DISK], [name=DEST_PATH], [name=DELETED_PATH]', pathHints);
+  $('#pb-add').on('click', function() { openEditor(null); });
+  $('#pb-cancel').on('click', function() { $ed.hide(); });
+  $('#pb-save').on('click', function() {
+    $ed.find('.pb-sched').each(function() { $(this).find('input[type=hidden]').val(schedGet($(this))); });
+    var data = {};
+    $.each($ed.serializeArray(), function(_, o) { data[o.name] = o.value; });
+    var $b = $(this).prop('disabled', true);
+    $('#pb-saved').text('Saving...');
+    post('save-job', data, function(d) {
+      render(d); $ed.hide();
+      $('#pb-saved').text('');
+    }).always(function() { $b.prop('disabled', false); });
+  });
+
+  /* ---------- job actions ---------- */
+  function emptyJob(name, after) {
+    var j = job(name);
+    swal({title: 'Empty deleted files for ' + name + '?', text: 'Permanently deletes ' + human(j.deleted.bytes) + ' in ' +
+      j.deleted.runs + ' run folder(s) under ' + j.paths.del + '. This cannot be undone.',
+      type: 'warning', showCancelButton: true, confirmButtonText: 'Delete permanently', cancelButtonText: 'Cancel'},
+      function(ok) { if (ok) post('empty', {JOB: name}, function(d) { render(d); if (after) after(); }); });
+  }
+  function start(name, mode) {
+    post('start', {JOB: name, MODE: mode}, function(d) { shownJob = name; render(d); });
+  }
+  $('#pb-jobs').on('click', '.pb-act', function() {
+    var name = $(this).closest('[data-job]').attr('data-job'), act = $(this).data('act'), j = job(name);
+    $('#pb-jobs .pb-menu.open').removeClass('open');
+    if (act === 'output') return shownJob === name ? hideOutput() : showOutput(name);
+    if (act === 'edit') return openEditor(j);
+    if (act === 'restore') return openRestore(name);
+    if (act === 'deleted') return openDeleted(name);
+    if (act === 'dry-run') return start(name, 'dry-run');
+    if (act === 'run') {
+      var f = followersOf(name).filter(function(o) { return o.config.ENABLED === 'yes'; }).map(function(o) { return o.name; });
+      return swal({title: 'Run ' + name + ' now?', text: 'Copies ' + j.paths.src + ' to ' + j.paths.dst +
+        '. Files no longer on the pool are moved to the deleted-files folder. Large first runs can take hours.' +
+        (f.length ? ' Linked jobs start too: ' + f.join(', ') + '.' : ''),
+        type: 'info', showCancelButton: true, confirmButtonText: 'Run', cancelButtonText: 'Cancel'},
+        function(ok) { if (ok) start(name, 'run'); });
+    }
+    if (act === 'empty') return emptyJob(name);
+    if (act === 'delete') {
+      return swal({title: 'Delete job ' + name + '?', text: 'Removes the job and its schedule. The backup folder and deleted files on ' +
+        j.config.DEST_DISK + ' are left in place.', type: 'warning', showCancelButton: true,
+        confirmButtonText: 'Delete job', cancelButtonText: 'Cancel'},
+        function(ok) { if (ok) post('delete-job', {JOB: name}, function(d) { if (shownJob === name) shownJob = null; render(d); }); });
+    }
+  });
+  // Up/down: change the order jobs are shown in (saved on the server, so it's the same in every browser).
+  $('#pb-jobs').on('click', '.pb-move', function() {
+    var $b = $(this).prop('disabled', true);
+    post('move-job', {JOB: $b.closest('[data-job]').attr('data-job'), DIR: $b.data('dir')}, render)
+      .fail(function() { $b.prop('disabled', false); });
+  });
+  // Shown when the last run stopped at the change limit: runs once without the limit.
+  $('#pb-jobs').on('click', '.pb-force', function() {
+    var name = $(this).data('job'), j = job(name);
+    swal({title: 'Run ' + name + ' without the change limit?', text: 'The last run stopped because it would delete or replace more than ' +
+      j.config.MAX_CHANGES + ' files in ' + j.paths.dst + '. Use Dry run first to see the list. Removed and replaced files still go to the deleted-files folder.',
+      type: 'warning', showCancelButton: true, confirmButtonText: 'Run with Force', cancelButtonText: 'Cancel'},
+      function(ok) { if (ok) start(name, 'force'); });
+  });
+
+  /* ---------- restore (popup with a collapsible tree) ---------- */
+  // Tree state for a popup: sel = ticked paths, nodes = every node by path, el = the tree's container.
+  var R = {job: null, src: null, sel: {}, nodes: {}, open: {}, el: '#pb-r-tree', onChange: function() { renderSel(); }};
+  function runLabel(id) { var m = /^(\d{4}-\d{2}-\d{2})_(\d\d)(\d\d)(\d\d)$/.exec(id); return m ? m[1] + ' ' + m[2] + ':' + m[3] + ':' + m[4] : id; }
+  function fmtTime(t) {
+    if (!t) return '';
+    var d = new Date(t * 1000), p = function(n) { return ('0' + n).slice(-2); };
+    return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
+  }
+  function modalOpen(id) {   // one popup at a time
+    $('#pool-backup .pb-modal.open').removeClass('open');
+    $('#' + id).addClass('open').children('.pb-dialog').css(pageColors());   // match the webGUI theme
+    $('body').css('overflow', 'hidden');
+  }
+  function modalClose() { $('#pool-backup .pb-modal.open').removeClass('open'); $('body').css('overflow', ''); }
+  $(document).on('keydown.poolbackup', function(e) { if (e.key === 'Escape' && $('#pool-backup .pb-modal.open').length && !$('.sweet-alert.visible, .sweet-alert:visible').length) modalClose(); });
+  $('#pool-backup .pb-modal').on('mousedown', function(e) { if (e.target === this) modalClose(); });
+  $('#pool-backup .pb-dlg-x, #pb-r-close, #pb-d-close').on('click', modalClose);
+
+  // pick (optional) = {src, sel: [paths]}: open on that source with those items ticked.
+  function openRestore(name, pick) {
+    var j = job(name);
+    R = {job: name, src: null, sel: {}, nodes: {}, open: {}, el: '#pb-r-tree', onChange: function() { renderSel(); }};
+    $('#pb-r-title').text('Restore: ' + name);
+    $('#pb-r-pool').text(j.paths.src);
+    $('#pb-r-overwrite').val('no'); $('#pb-r-remove').val('yes');
+    $('#pb-r-tree').text('loading...'); $('#pb-r-info').text(''); renderSel();
+    $ed.hide(); modalOpen('pb-restore');
+    loadSources(pick && pick.src, function() {
+      if (!pick || R.src !== pick.src || !pick.sel.length) return loadTree();
+      var open = {};
+      pick.sel.forEach(function(p) { ancestors(p).forEach(function(a) { open[a] = true; }); });
+      loadTree({sel: pick.sel, open: open});
+    });
+  }
+  // Fill the source list. Keeps `prefer` selected if it still exists, else picks the newest run
+  // (the usual "undo a delete"), else the backup.
+  function loadSources(prefer, done) {
+    return $.getJSON(URL, {action: 'sources', JOB: R.job}, function(d) {
+      var h = '', ids = [], runs = d.sources.filter(function(s) { return s.id !== 'backup'; });
+      d.sources.forEach(function(s) {
+        if (s.exists) ids.push(s.id);
+        h += '<option value="' + esc(s.id) + '"' + (s.exists ? '' : ' disabled') + '>' +
+          (s.id === 'backup' ? 'Current backup' + (s.exists ? '' : ' (none yet)')
+                             : 'Deleted or replaced in the run of ' + esc(runLabel(s.id)) + ' (' + esc(human(s.bytes)) + ')') + '</option>';
+      });
+      $('#pb-r-src').html(h).val(prefer && ids.indexOf(prefer) >= 0 ? prefer : runs.length ? runs[0].id : 'backup');
+      R.src = $('#pb-r-src').val(); removeRow();
+      done();
+    });
+  }
+  // keep = {sel, open}: ticks and open folders to put back after reloading (dropped if the item is gone).
+  function loadTree(keep) {
+    R.sel = {}; R.nodes = {}; R.open = {};
+    if (!keep) { $('#pb-r-tree').text('loading...'); $('#pb-r-info').text(''); }
+    renderSel();
+    return $.getJSON(URL, {action: 'tree', JOB: R.job, SRC: R.src}, function(d) {
+      indexTree(R, d.tree);
+      var tot = 0, miss = 0, bytes = 0;
+      d.tree.forEach(function(n) { tot += n.files; miss += n.missing; bytes += n.bytes || 0; });
+      $('#pb-r-info').html(tot + ' file' + (tot === 1 ? '' : 's') + ', ' + esc(human(bytes)) +
+        (miss ? ' &middot; <span class="pb-warn">' + miss + ' missing from the pool</span>' : ' &middot; all on the pool') +
+        (d.truncated ? ' &middot; <span class="pb-warn">only the first ' + d.count + ' items are listed' + (d.timedOut ? ' (the disk was slow to list)' : '') +
+          '; folders marked "not fully listed" still restore everything when ticked</span>' : ''));
+      $('#pb-r-missing').prop('disabled', !miss);
+      $('#pb-r-tree').html(d.tree.length ? treeHtml(d.tree, 'restore') : '<span class="pb-sub">(empty)</span>');
+      if (keep) {
+        keep.sel.forEach(function(p) { if (R.nodes[p]) R.sel[p] = true; });
+        $('#pb-r-tree li.pb-dir').each(function() { if (keep.open[this.getAttribute('data-path')]) setOpen($(this), true); });
+      }
+      refreshChecks(R);
+    }).fail(function(x) {
+      $('#pb-r-tree').html('<span class="pb-bad">' + esc((x.responseJSON && x.responseJSON.error) || 'could not list the source') + '</span>');
+    });
+  }
+  // Folder totals for a loaded tree: files, bytes, files missing from the pool. Untracked items count as
+  // neither files nor missing (they are only listed).
+  function indexTree(T, list) {
+    return (function index(list, parent) {
+      var t = {files: 0, bytes: 0, missing: 0};
+      list.forEach(function(n) {
+        n.parent = parent; T.nodes[n.path] = n;
+        if (n.dir) { var c = index(n.children, n.path); n.files = c.files; n.bytes = c.bytes; n.missing = c.missing; }
+        else if (n.untracked) { n.files = 0; n.missing = 0; }
+        else { n.files = 1; n.missing = n.onPool ? 0 : 1; }
+        t.files += n.files; t.bytes += n.bytes || 0; t.missing += n.missing;
+      });
+      return t;
+    })(list, null);
+  }
+  // mode 'restore': flag files missing from the pool. mode 'deleted': flag files whose path is on the pool
+  // again, label runs by date, and list untracked items without a checkbox.
+  function treeHtml(list, mode) {
+    var h = '<ul class="pb-tree">';
+    list.forEach(function(n) {
+      var meta, icon = n.dir ? 'fa-folder-o' : 'fa-file-o', name = n.name, cls = n.dir ? 'pb-dir' : 'pb-file';
+      if (n.untracked) {
+        icon = 'fa-exclamation-triangle pb-warn'; cls += ' pb-untracked';
+        meta = esc(human(n.bytes)) + ' &middot; <span class="pb-warn" title="Only dated run folders are managed by Pool Backup. ' +
+          'Empty and auto-delete leave this alone; remove it by hand.">untracked ' + (n.isDir ? 'folder' : 'file') + '</span>';
+      } else if (n.dir) {
+        meta = n.files + ' file' + (n.files === 1 ? '' : 's') + ' &middot; ' + esc(human(n.bytes)) +
+          (mode === 'restore' && n.missing ? ' &middot; <span class="pb-warn">' + n.missing + ' missing</span>' : '') +
+          (mode === 'deleted' && n.files - n.missing ? ' &middot; ' + (n.files - n.missing) + ' on the pool' : '') +
+          (n.complete === false ? ' &middot; <span class="pb-warn">not fully listed</span>' : '');
+      } else {
+        meta = esc(human(n.bytes)) + ' &middot; ' + esc(fmtTime(n.mtime)) +
+          (mode === 'restore' && !n.onPool ? ' &middot; <span class="pb-warn pb-badge">missing</span>' : '') +
+          (mode === 'deleted' && n.onPool ? ' &middot; <span class="pb-badge" title="A file with this path is on the pool now. ' +
+            'This copy may be an older version.">on pool</span>' : '');
+      }
+      if (n.run) { cls += ' pb-run'; icon = 'fa-history'; name = 'Run of ' + runLabel(n.name); }
+      h += '<li class="' + cls + '" data-path="' + esc(n.path) + '"><div class="pb-node">' +
+        '<span class="pb-tw">' + (n.dir ? '<i class="fa fa-caret-right"></i>' : '') + '</span>' +
+        (n.untracked ? '<input type="checkbox" disabled title="Not managed by Pool Backup">' : '<input type="checkbox" class="pb-chk">') +
+        '<i class="fa ' + icon + '"></i>' +
+        '<span class="pb-name" title="' + esc(n.path) + '">' + esc(name) + '</span>' +
+        '<span class="pb-meta">' + meta + '</span></div>' +
+        (n.dir && n.children.length ? treeHtml(n.children, mode) : '') + '</li>';
+    });
+    return h + '</ul>';
+  }
+  function setOpen($li, on) {
+    $li.toggleClass('pb-open', on).children('.pb-node').find('.pb-tw i').toggleClass('fa-caret-right', !on).toggleClass('fa-caret-down', on);
+  }
+  $('#pb-r-tree, #pb-d-tree').on('click', 'li.pb-dir > .pb-node .pb-tw, li.pb-dir > .pb-node .pb-name', function() {
+    var $li = $(this).closest('li'); setOpen($li, !$li.hasClass('pb-open'));
+  });
+  $('#pb-r-expand').on('click', function() { $('#pb-r-tree li.pb-dir').each(function() { setOpen($(this), true); }); });
+  $('#pb-r-collapse').on('click', function() { $('#pb-r-tree li.pb-dir').each(function() { setOpen($(this), false); }); });
+
+  // Selection: a ticked folder covers everything under it (its children show ticked and locked);
+  // folders with something ticked below them show a partial tick.
+  function ancestors(p) { var a = [], i; while ((i = p.lastIndexOf('/')) > 0) { p = p.slice(0, i); a.push(p); } return a; }
+  function refreshChecks(T) {
+    var partial = {};
+    Object.keys(T.sel).forEach(function(p) { ancestors(p).forEach(function(a) { partial[a] = true; }); });
+    $(T.el).find('li').each(function() {
+      var p = this.getAttribute('data-path'), covered = ancestors(p).some(function(a) { return T.sel[a]; });
+      var cb = $(this).children('.pb-node').find('.pb-chk')[0];
+      if (!cb) return;   // untracked items have no checkbox
+      cb.checked = !!T.sel[p] || covered; cb.disabled = covered; cb.indeterminate = !cb.checked && !!partial[p];
+    });
+    T.onChange();
+  }
+  function select(T, p, on) {
+    if (on) {
+      T.sel[p] = true;
+      Object.keys(T.sel).forEach(function(s) { if (s.indexOf(p + '/') === 0) delete T.sel[s]; });
+    } else delete T.sel[p];
+  }
+  $('#pb-r-tree').on('change', '.pb-chk', function() {
+    select(R, $(this).closest('li').attr('data-path'), this.checked); refreshChecks(R);
+  });
+  $('#pb-r-none').on('click', function() { R.sel = {}; refreshChecks(R); });
+  $('#pb-r-missing').on('click', function() {
+    // Tick every missing file; where a whole folder is missing, tick the folder instead of each file.
+    Object.keys(R.nodes).forEach(function(p) {
+      var n = R.nodes[p];
+      if (n.missing && n.missing === n.files && !n.onPool && !ancestors(p).some(function(a) { return R.sel[a]; })) select(R, p, true);
+    });
+    Object.keys(R.nodes).forEach(function(p) {
+      var n = R.nodes[p];
+      if (!n.dir && !n.onPool && !R.sel[p] && !ancestors(p).some(function(a) { return R.sel[a]; })) select(R, p, true);
+    });
+    refreshChecks(R);
+    // Show where the ticks are.
+    Object.keys(R.sel).forEach(function(p) { ancestors(p).forEach(function(a) { setOpen($('#pb-r-tree li[data-path="' + a.replace(/["\\]/g, '\\$&') + '"]'), true); }); });
+  });
+  function renderSel() {
+    var keys = Object.keys(R.sel).sort(), files = 0, bytes = 0;
+    keys.forEach(function(k) { var n = R.nodes[k]; if (n) { files += n.files; bytes += n.bytes || 0; } });
+    $('#pb-r-go').prop('disabled', !keys.length).val(keys.length ? 'Restore selected (' + files + ' file' + (files === 1 ? '' : 's') + ', ' + human(bytes) + ')' : 'Restore selected');
+    $('#pb-r-sel').html(keys.length
+      ? '<b>' + keys.length + ' selected:</b> ' + keys.slice(0, 4).map(function(k) { return '<span class="pb-path">' + esc(k) + '</span>'; }).join(', ') +
+        (keys.length > 4 ? ' and ' + (keys.length - 4) + ' more' : '')
+      : '<span class="pb-sub">Tick files or folders. A ticked folder restores everything inside it.</span>');
+  }
+  // Removing restored files only applies to a deleted-files run, never to the backup.
+  // Default for a run is Remove; switching to the backup forces Keep, and switching back restores Remove.
+  function removeRow() { $('#pb-r-remove-row').toggle(R.src !== 'backup'); $('#pb-r-remove').val(R.src === 'backup' ? 'no' : 'yes'); }
+  $('#pb-r-src').on('change', function() { R.src = $(this).val(); removeRow(); loadTree(); });
+  $('#pb-r-refresh').on('click', function() {
+    var $b = $(this).prop('disabled', true).val('Refreshing...'), was = R.src, open = {};
+    $('#pb-r-tree li.pb-dir.pb-open').each(function() { open[this.getAttribute('data-path')] = true; });
+    var keep = {sel: Object.keys(R.sel), open: open};
+    loadSources(was, function() {
+      // A different source (the old one is gone): start fresh instead of carrying ticks over.
+      loadTree(R.src === was ? keep : null).always(function() { $b.prop('disabled', false).val('Refresh'); });
+    }).fail(function() { $b.prop('disabled', false).val('Refresh'); });
+  });
+
+  function doRestore(paths) {
+    var j = job(R.job), over = $('#pb-r-overwrite').val() === 'yes', remove = R.src !== 'backup' && $('#pb-r-remove').val() === 'yes';
+    var from = R.src === 'backup' ? 'the current backup' : 'the run of ' + runLabel(R.src);
+    var what = paths.length ? paths.length + ' selected item(s)' : 'EVERYTHING in ' + from;
+    swal({title: 'Restore ' + what + '?', text: 'Copies from ' + from + ' back to ' + j.paths.src + '. ' +
+        (over ? 'Files already on the pool are OVERWRITTEN with the restored version.' : 'Files already on the pool are skipped.') +
+        (remove ? ' Each restored file is then removed from the deleted-files folder; skipped files stay there.'
+                : ' Nothing is deleted.'), type: over || remove || !paths.length ? 'warning' : 'info', showCancelButton: true,
+        confirmButtonText: 'Restore', cancelButtonText: 'Cancel'},
+      function(ok) {
+        if (!ok) return;
+        post('restore', {JOB: R.job, SRC: R.src, PATHS: JSON.stringify(paths), OVERWRITE: over ? 'yes' : 'no', REMOVE: remove ? 'yes' : 'no'}, function(d) {
+          modalClose(); shownJob = R.job; restoreWatch = R.job; render(d);
+          $('html, body').animate({scrollTop: $('#pb-out-head').offset().top - 60}, 200);
+        });
+      });
+  }
+  $('#pb-r-go').on('click', function() { doRestore(Object.keys(R.sel).sort()); });
+  $('#pb-r-everything').on('click', function() { doRestore([]); });
+
+  /* ---------- deleted-files browser: every run (and untracked items) in one tree ---------- */
+  var D = {job: null, sel: {}, nodes: {}, el: '#pb-d-tree', onChange: function() { renderDelSel(); }};
+  function openDeleted(name) {
+    var j = job(name), c = j.config;
+    D = {job: name, sel: {}, nodes: {}, el: '#pb-d-tree', onChange: function() { renderDelSel(); }};
+    $('#pb-d-title').text('Deleted files: ' + name);
+    $('#pb-d-path').text(j.paths.del);
+    $('#pb-d-keep').text((+c.RETENTION_DAYS ? 'runs are auto-deleted after ' + c.RETENTION_DAYS + ' days' : 'runs are kept until you delete them') +
+      '. Files marked "on pool" have a file at the same path on the pool now (possibly a newer version); the rest exist only here.');
+    $ed.hide(); modalOpen('pb-deleted');
+    loadDeleted();
+  }
+  function loadDeleted(keep) {
+    D.sel = {}; D.nodes = {};
+    if (!keep) { $('#pb-d-tree').text('loading...'); $('#pb-d-info').text(''); }
+    renderDelSel();
+    return $.getJSON(URL, {action: 'deleted-tree', JOB: D.job}, function(d) {
+      indexTree(D, d.tree);
+      var runs = d.tree.filter(function(n) { return n.run; }), un = d.tree.filter(function(n) { return n.untracked; });
+      var files = 0, bytes = 0, miss = 0, ubytes = 0;
+      runs.forEach(function(n) { files += n.files; bytes += n.bytes; miss += n.missing; });
+      un.forEach(function(n) { ubytes += n.bytes; });
+      $('#pb-d-info').html(runs.length + ' run' + (runs.length === 1 ? '' : 's') + ', ' + files + ' file' + (files === 1 ? '' : 's') + ', ' + esc(human(bytes)) +
+        (files ? ' &middot; ' + (files - miss) + ' on the pool, ' + miss + ' only here' : '') +
+        (un.length ? ' &middot; <span class="pb-warn">' + un.length + ' untracked item' + (un.length === 1 ? '' : 's') + ' (' + esc(human(ubytes)) + ')</span>' : '') +
+        (d.truncated ? ' &middot; <span class="pb-warn">only the first ' + d.count + ' items are listed' + (d.timedOut ? ' (the disk was slow to list)' : '') + '</span>' : ''));
+      $('#pb-d-empty').prop('disabled', !runs.length);
+      $('#pb-d-tree').html(d.tree.length ? treeHtml(d.tree, 'deleted') : '<span class="pb-sub">(empty)</span>');
+      if (keep) {
+        keep.sel.forEach(function(p) { if (D.nodes[p]) D.sel[p] = true; });
+        $('#pb-d-tree li.pb-dir').each(function() { if (keep.open[this.getAttribute('data-path')]) setOpen($(this), true); });
+      }
+      refreshChecks(D);
+    }).fail(function(x) {
+      $('#pb-d-tree').html('<span class="pb-bad">' + esc((x.responseJSON && x.responseJSON.error) || 'could not list the deleted-files folder') + '</span>');
+    });
+  }
+  function delKeep() {
+    var open = {};
+    $('#pb-d-tree li.pb-dir.pb-open').each(function() { open[this.getAttribute('data-path')] = true; });
+    return {sel: Object.keys(D.sel), open: open};
+  }
+  function delTotals() {
+    var t = {files: 0, bytes: 0, missing: 0, runs: {}};
+    Object.keys(D.sel).forEach(function(k) {
+      var n = D.nodes[k]; if (!n) return;
+      t.files += n.files; t.bytes += n.bytes || 0; t.missing += n.missing; t.runs[k.split('/')[0]] = true;
+    });
+    return t;
+  }
+  function renderDelSel() {
+    var keys = Object.keys(D.sel).sort(), t = delTotals(), oneRun = Object.keys(t.runs).length === 1;
+    $('#pb-d-delete').prop('disabled', !keys.length)
+      .val(keys.length ? 'Delete selected permanently (' + t.files + ' file' + (t.files === 1 ? '' : 's') + ', ' + human(t.bytes) + ')' : 'Delete selected permanently');
+    $('#pb-d-restore').prop('disabled', !oneRun);
+    $('#pb-d-sel').html(keys.length
+      ? '<b>' + keys.length + ' selected:</b> ' + keys.slice(0, 3).map(function(k) {
+          var run = k.split('/')[0], rest = k.slice(run.length + 1);
+          return 'run of ' + esc(runLabel(run)) + (rest ? ' / <span class="pb-path">' + esc(rest) + '</span>' : '');
+        }).join(', ') +
+        (keys.length > 3 ? ' and ' + (keys.length - 3) + ' more' : '')
+      : '<span class="pb-sub">Tick runs, folders or files. Untracked items are listed but must be removed by hand.</span>');
+  }
+  $('#pb-d-tree').on('change', '.pb-chk', function() {
+    select(D, $(this).closest('li').attr('data-path'), this.checked); refreshChecks(D);
+  });
+  $('#pb-d-expand').on('click', function() { $('#pb-d-tree li.pb-dir').each(function() { setOpen($(this), true); }); });
+  $('#pb-d-collapse').on('click', function() { $('#pb-d-tree li.pb-dir').each(function() { setOpen($(this), false); }); });
+  $('#pb-d-none').on('click', function() { D.sel = {}; refreshChecks(D); });
+  $('#pb-d-refresh').on('click', function() {
+    var $b = $(this).prop('disabled', true).val('Refreshing...');
+    loadDeleted(delKeep()).always(function() { $b.prop('disabled', false).val('Refresh'); });
+  });
+  $('#pb-d-empty').on('click', function() { emptyJob(D.job, function() { loadDeleted(); }); });
+  $('#pb-d-restore').on('click', function() {
+    // Hand the selection to the restore popup: one run, paths relative to it (a whole run = no ticks).
+    var keys = Object.keys(D.sel), run = keys[0].split('/')[0];
+    var sel = keys.map(function(k) { return k.slice(run.length + 1); }).filter(function(k) { return k; });
+    openRestore(D.job, {src: run, sel: keys.indexOf(run) >= 0 ? [] : sel});
+  });
+  $('#pb-d-delete').on('click', function() {
+    var keys = Object.keys(D.sel).sort(), t = delTotals();
+    swal({title: 'Permanently delete ' + keys.length + ' selected item' + (keys.length === 1 ? '' : 's') + '?',
+      text: t.files + ' file' + (t.files === 1 ? '' : 's') + ' (' + human(t.bytes) + ') are deleted from ' + job(D.job).paths.del + '. ' +
+        (t.missing ? t.missing + ' of them are not on the pool, so this is their only copy. ' : '') + 'This cannot be undone.',
+      type: 'warning', showCancelButton: true, confirmButtonText: 'Delete permanently', cancelButtonText: 'Cancel'},
+      function(ok) {
+        if (!ok) return;
+        var keep = delKeep(); keep.sel = [];
+        post('discard', {JOB: D.job, PATHS: JSON.stringify(keys)}, function(d) { render(d); loadDeleted(keep); });
+      });
+  });
+
+  $('#pb-save-global').on('click', function() {
+    var data = {}; $.each($g.serializeArray(), function(_, o) { data[o.name] = o.value; });
+    $('#pb-global-saved').text('Saving...');
+    post('save-global', data, function(d) { render(d); $('#pb-global-saved').text('Saved.'); });
+  });
+  $('#pb-clear-log').on('click', function() { post('clear-log', {}, render); });
+
+  load();
+})();
+</script>

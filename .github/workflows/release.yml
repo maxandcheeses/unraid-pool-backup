@@ -1,0 +1,76 @@
+name: Release
+# Push a tag v<version> (matching build.sh and the .plg) to publish a GitHub Release with the .txz and .plg.
+# The workflow builds the package, sets pkgMD5 in the .plg on main if it differs, and attaches both files.
+# Run it by hand (Actions > Release > Run workflow) for a dry run: build only, files kept as a workflow artifact.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check version
+        id: v
+        run: echo "version=$(.github/scripts/check-version.sh)" >> "$GITHUB_OUTPUT"
+
+      - name: Build
+        id: build
+        env:
+          V: ${{ steps.v.outputs.version }}
+        run: |
+          SOURCE_DATE_EPOCH=$(git log -1 --format=%ct) ./build.sh
+          PKG="pool-backup-$V-noarch.txz"
+          MD5=$(md5sum "$PKG" | cut -d' ' -f1)
+          echo "pkg=$PKG" >> "$GITHUB_OUTPUT"
+          echo "md5=$MD5" >> "$GITHUB_OUTPUT"
+          mkdir -p out
+          cp "$PKG" out/
+          sed "s|<!ENTITY pkgMD5 *\"[^\"]*\">|<!ENTITY pkgMD5    \"$MD5\">|" pool-backup.plg > out/pool-backup.plg
+          grep -q "\"$MD5\"" out/pool-backup.plg
+          # Release notes: the newest CHANGES entry (first ### heading up to the next one).
+          awk '/<CHANGES>/{c=1;next} /<\/CHANGES>/{c=0} c&&/^###/{n++;next} c&&n==1' pool-backup.plg > out/notes.md
+          echo "MD5 $MD5"; cat out/notes.md
+
+      - name: Keep files (dry run)
+        if: github.ref_type != 'tag'
+        uses: actions/upload-artifact@v4
+        with:
+          name: pool-backup-${{ steps.v.outputs.version }}
+          path: out/
+
+      - name: Set pkgMD5 on main
+        if: github.ref_type == 'tag'
+        env:
+          V: ${{ steps.v.outputs.version }}
+          MD5: ${{ steps.build.outputs.md5 }}
+        run: |
+          git fetch -q origin main && git checkout -q -B main origin/main
+          MAIN_V=$(sed -n 's/.*<!ENTITY version *"\([^"]*\)">.*/\1/p' pool-backup.plg)
+          if [ "$MAIN_V" != "$V" ]; then echo "main is at $MAIN_V, not $V: leaving its pkgMD5 alone"; exit 0; fi
+          sed -i "s|<!ENTITY pkgMD5 *\"[^\"]*\">|<!ENTITY pkgMD5    \"$MD5\">|" pool-backup.plg
+          if git diff --quiet; then echo "pkgMD5 already $MD5"; exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -qam "Set pkgMD5 for v$V"
+          git push -q origin main
+
+      - name: Publish release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" out/*.txz out/pool-backup.plg --clobber
+          else
+            gh release create "$TAG" out/*.txz out/pool-backup.plg --title "$TAG" --notes-file out/notes.md
+          fi

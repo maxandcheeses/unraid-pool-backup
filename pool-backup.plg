@@ -1,0 +1,81 @@
+<?xml version="1.0" standalone="yes"?>
+
+<!DOCTYPE PLUGIN [
+<!ENTITY name      "pool-backup">
+<!ENTITY author    "Maxwell Luong">
+<!ENTITY version   "2026.12.01">
+<!ENTITY pluginURL "https://raw.githubusercontent.com/maxandcheeses/unraid-pool-backup/main/pool-backup.plg">
+<!-- The .txz is attached as a GitHub Release asset (tag vVERSION), not committed to main. -->
+<!ENTITY pkgURL    "https://github.com/maxandcheeses/unraid-pool-backup/releases/download/v&version;/&name;-&version;-noarch.txz">
+<!ENTITY pkgMD5    "a76c0aa16e6bd7159ae0b236563e1f4c">
+]>
+
+<PLUGIN name="&name;" author="&author;" version="&version;" pluginURL="&pluginURL;" launch="Settings/PoolBackup" icon="clone" min="6.12.0">
+
+  <CHANGES>
+###&version;
+- Initial release of Pool Backup. Each job keeps a folder on an array disk
+  (or another pool) an exact copy of one share on a pool, on a schedule.
+- Files deleted or overwritten on the pool are moved to a dated folder in
+  the job's deleted-files folder instead of being removed, so mistakes can
+  be undone. Old run folders can be deleted automatically after a set number
+  of days, and a reminder notification can be sent while the folder has
+  anything in it.
+- Safety checks before every run: both disks mounted, the share on the pool
+  exists and is not empty, and a run that would delete or replace more files
+  than the job's limit stops and notifies instead (Run with Force overrides
+  it once).
+- Warns when the share also has a folder on another disk, since those files
+  stay visible in the share after being deleted from the pool.
+- Restore: pick the current backup or any deleted-files run in a popup with
+  a collapsible folder tree (expand all, select missing), and restore
+  selected files and folders (or everything) to their original
+  place in the share on the pool. Files already on the pool are skipped
+  unless you choose to overwrite them. By default restored files are
+  removed from the deleted-files run; skipped files always stay there.
+- Browse deleted files: every run in one tree, with what is still on the
+  pool; permanently delete selected runs, folders or files, or hand them
+  to Restore. Untracked items are listed but never deleted.
+- Linked jobs: a job can also run after another job finishes or succeeds
+  (in sequence), or at the same time as it (in parallel), from that job's
+  schedule or Run now. Loops are refused; run --no-chain skips the links.
+- Up and down arrows on each job change the order jobs are listed in.
+- Settings, User Utilities, Pool Backup: add, edit and delete jobs, Run now,
+  Dry run, Empty deleted files, last result per job, run output and log.
+- Command line: pool-backup list, status, check, run, dry-run, remind,
+  prune, empty, sources, restore and apply-schedule.
+  </CHANGES>
+
+  <FILE Name="/boot/config/plugins/&name;/&name;-&version;-noarch.txz" Min="6.12.0">
+    <URL>&pkgURL;</URL>
+    <MD5>&pkgMD5;</MD5>
+  </FILE>
+
+  <FILE Run="/bin/bash">
+    <INLINE>
+set -e
+# Remove older package versions left on the flash drive.
+find /boot/config/plugins/&name; -maxdepth 1 -name '&name;-*-noarch.txz' ! -name '&name;-&version;-noarch.txz' -delete
+
+upgradepkg --install-new --reinstall /boot/config/plugins/&name;/&name;-&version;-noarch.txz
+ln -sf /usr/local/emhttp/plugins/&name;/scripts/&name; /usr/local/sbin/&name;
+mkdir -p /boot/config/plugins/&name;/jobs /boot/config/plugins/&name;/state
+
+/usr/local/emhttp/plugins/&name;/scripts/&name; apply-schedule || true
+echo "&name; &version; installed - add backup jobs in Settings, User Utilities, Pool Backup"
+    </INLINE>
+  </FILE>
+
+  <FILE Run="/bin/bash" Method="remove">
+    <INLINE>
+removepkg &name;-&version;-noarch || true
+rm -f /usr/local/sbin/&name;
+rm -f /boot/config/plugins/&name;/&name;.cron /boot/config/plugins/&name;/*.txz
+/usr/local/sbin/update_cron || true
+# Jobs are kept so a reinstall picks them up; backups and deleted files on disk are never touched.
+#   Delete the settings with: rm -rf /boot/config/plugins/&name;
+echo "&name; removed (jobs kept in /boot/config/plugins/&name;/jobs)"
+    </INLINE>
+  </FILE>
+
+</PLUGIN>

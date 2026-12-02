@@ -1,0 +1,21 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: shellcheck
+        run: shellcheck build.sh source/pool-backup/usr/local/emhttp/plugins/pool-backup/scripts/pool-backup
+      - name: PHP syntax
+        run: |
+          command -v php >/dev/null || { sudo apt-get -qq update && sudo apt-get -qq install -y php-cli >/dev/null; }
+          php -l source/pool-backup/usr/local/emhttp/plugins/pool-backup/include/exec.php
+      - name: Versions agree
+        run: .github/scripts/check-version.sh
+      - name: Build (also checks the .plg is well-formed XML)
+        run: ./build.sh
