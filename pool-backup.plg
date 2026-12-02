@@ -40,6 +40,8 @@
   (in sequence), or at the same time as it (in parallel), from that job's
   schedule or Run now. Loops are refused; run --no-chain skips the links.
 - Up and down arrows on each job change the order jobs are listed in.
+- Notifications are sent in the background, so a slow or unreachable mail
+  server never holds up a job.
 - Settings, User Utilities, Pool Backup: add, edit and delete jobs, Run now,
   Dry run, Empty deleted files, last result per job, run output and log.
 - Command line: pool-backup list, status, check, run, dry-run, remind,
