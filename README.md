@@ -1,11 +1,13 @@
 # Pool Backup for Unraid
 
 Back up a share that lives on a pool (an SSD or NVMe pool, say) to a folder on an array disk, where parity
-protects it, or to another pool. Each job runs on a schedule and makes the backup an exact copy of the share.
+protects it, to another pool, or to a user share that uses only the array, so a large backup can span several
+disks. Each job runs on a schedule and makes the backup an exact copy of the share.
 
 Files deleted or overwritten on the pool are not removed from the backup. They are moved into a dated folder,
 `<deleted-files folder>/YYYY-MM-DD_HHMMSS/`, so an accidental delete can be undone. Those run folders can be
 deleted automatically after a number of days, and a reminder can be sent while there is anything to review.
+A job can instead delete them immediately, for a plain mirror.
 
 ## Install
 
@@ -27,8 +29,9 @@ The up and down arrows next to a job's name change the order jobs are listed in 
 | Job name | (none) | Lowercase letters, digits, `-` and `_`. Fixed once created. |
 | Enabled | Yes | No pauses the job: its schedule and linked jobs don't start it. Run now still works. |
 | Source pool / Share | (none) | The share to back up: a top-level folder of the pool, `/mnt/<pool>/<share>`. |
-| Back up to | (none) | A mounted array disk or another pool. |
-| Backup folder | `backups/<share>` | Relative to the destination: `/mnt/<disk>/backups/<share>`. |
+| Back up to | (none) | A mounted array disk, another pool, or **User share (array only)**. See [Backing up to a user share](#backing-up-to-a-user-share). |
+| Backup folder | `backups/<share>` | Relative to the destination: `/mnt/<disk>/backups/<share>`. For a user share, the first folder is the share: `/mnt/user/backups/<share>`. |
+| Deleted and overwritten files | Move to the deleted-files folder | **Delete immediately** makes the job a plain mirror: what is deleted or overwritten on the pool is removed from the backup for good at the next run, and can't be restored. The change limit is then the only brake on a mass delete. Runs already kept stay until emptied or auto-deleted. |
 | Deleted-files folder | `<backup folder>-deleted` | Where deleted and overwritten files are moved, one dated folder per run. |
 | Run | Daily 03:00 | Disabled, or one or more times: daily, weekly or a cron expression each. **Add another time** adds a row. A time that comes round while the previous run is still going is skipped (and logged). |
 | Also run | Only on its own schedule | Link the job to another job: run it after that job finishes, after it succeeds (in sequence), or at the same time (in parallel). See [Linked jobs](#linked-jobs). |
@@ -59,11 +62,26 @@ The backup and deleted-files folders can't start with the share's own name: a to
 `animation` on the destination disk would become part of the `animation` share, and files deleted from the
 pool would keep showing up in it.
 
+## Backing up to a user share
+
+Choose **User share (array only)** under **Back up to** to let a backup span several array disks: the share's
+own settings (included disks, allocation method, split level) decide which disk each file goes on. The first
+folder of the backup folder names the share, so the default `backups/<share>` goes into the `backups` share.
+
+- The share must already exist and use only the array: **Primary storage: Array**, no secondary storage. A
+  share that uses a pool could put the backup on that pool, or on the very pool it backs up, so the job can't
+  be saved, and a run stops if the share's settings change later.
+- The backup folder must be a folder inside the share (`backups/<share>`, not just `backups`), and the
+  deleted-files folder must be in the same share.
+- A run also stops if any array disk is not mounted, or if a pool has a folder with the share's name. With a
+  disk missing, its files would look deleted from the backup and be copied again onto the other disks.
+  Restoring still works while a disk is missing.
+
 ## Safety checks
 
 Before each run:
 
-- the pool and the destination are mounted;
+- the pool and the destination are mounted (for a user share, also the checks above);
 - the share exists on the pool and is not empty (an empty or missing share would otherwise empty the backup);
 - a dry run counts what would be deleted or replaced, and the run stops if that is over the job's limit.
   **Run with Force** on the settings page (or `pool-backup run <job> --force`) runs once without the limit.

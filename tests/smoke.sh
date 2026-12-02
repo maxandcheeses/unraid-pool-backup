@@ -142,6 +142,20 @@ $PB empty pbt-a >/dev/null 2>&1
 check "empty removes run folders"        test ! -e /mnt/$DISK/backups/pbtest-a-deleted/$RUN1
 check "empty keeps untracked items"      test -f /mnt/$DISK/backups/pbtest-a-deleted/my-notes.txt
 
+echo "== delete immediately"
+r=$(php_post '{"action":"save-job","JOB":"pbt-c","KEEP_DELETED":"maybe"}'); check "reject bad keep-deleted value" grep -q 'Invalid setting for deleted files' <<<"$r"
+check "default keeps deleted files"      grep -q '^KEEP_DELETED="yes"' $CFG/jobs/pbt-c.cfg
+r=$(php_post '{"action":"save-job","JOB":"pbt-c","KEEP_DELETED":"no"}'); check "save delete immediately" grep -q '"saved":"pbt-c"' <<<"$r"
+check "status says deleted immediately"  bash -c "$PB status pbt-c | grep -q 'deleted immediately'"
+rm -f /mnt/$POOL/pbtest-c/Photos/img1.jpg; echo edited > /mnt/$POOL/pbtest-c/Docs/notes.txt
+check "dry run says deleted for good"    bash -c "$PB dry-run pbt-c | grep -q 'deleted for good'"
+$PB run pbt-c --no-chain >/dev/null 2>&1; idle pbt-c
+check "run ok"                           test "$(state pbt-c)" = ok
+check "deleted file gone from backup"    test ! -e /mnt/$DISK/backups/pbtest-c/Photos/img1.jpg
+check "edited file updated in backup"    grep -q edited /mnt/$DISK/backups/pbtest-c/Docs/notes.txt
+check "nothing kept in deleted-files"    test ! -e /mnt/$DISK/backups/pbtest-c-deleted
+check "summary says not kept"            grep -q 'old versions not kept' $CFG/state/pbt-c.state
+
 echo "== safety checks"
 r=$(php_post "{\"action\":\"save-job\",\"NEW\":\"1\",\"JOB\":\"pbt-e\",\"SRC_POOL\":\"$POOL\",\"SRC_SHARE\":\"pbtest-empty\",\"DEST_DISK\":\"$DISK\",\"SCHEDULE\":\"disabled\",\"JOB_NOTIFY\":\"none\"}")
 $PB run pbt-e >/dev/null 2>&1

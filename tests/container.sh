@@ -67,6 +67,72 @@ check "one cron line per run time"                         test "$(grep -c ' run
 check "weekday time written as given"                      grep -q '^30 14 \* \* 1-5 .* run ct ' $CFG/pool-backup.cron
 rm -f $CFG/jobs/ct.cfg $CFG/state/ct.state; rm -rf /mnt/testpool/ct /mnt/disk1/backups/ct*; "$PB" apply-schedule >/dev/null
 
+echo "== user share destination"
+# Fakes: /mnt/user as its own mount, Unraid's share settings (pbbk uses only the array, pbcached uses the pool)
+# and disks.ini with one data disk (disk1, mounted) and an empty slot.
+mkdir -p /boot/config/shares /var/local/emhttp /mnt/user
+mount -t tmpfs user /mnt/user
+SH=/boot/config/shares
+printf 'shareUseCache="no"\nshareCachePool=""\n' > $SH/pbbk.cfg
+printf 'shareUseCache="yes"\nshareCachePool="testpool"\n' > $SH/pbcached.cfg
+disks_ini() {  # name:type:status ...
+  local d; for d in "$@"; do IFS=: read -r n t st <<<"$d"; printf '["%s"]\nname="%s"\ntype="%s"\nstatus="%s"\n' "$n" "$n" "$t" "$st"; done \
+    > /var/local/emhttp/disks.ini
+}
+DISKS=(disk1:Data:DISK_OK disk2:Data:DISK_NP testpool:Cache:DISK_OK)
+disks_ini "${DISKS[@]}"
+php_post() { (cd $P/include && php -r '$_SERVER["REQUEST_METHOD"]="POST"; $_POST=json_decode($argv[1],true); include "exec.php";' "$1"); }
+php_get()  { (cd $P/include && php -r '$_SERVER["REQUEST_METHOD"]="GET"; $_GET=json_decode($argv[1],true); include "exec.php";' "$1"); }
+usave() {  # new dest_path deleted_path
+  php_post "{\"action\":\"save-job\",\"NEW\":\"$1\",\"JOB\":\"ct\",\"ENABLED\":\"yes\",\"SRC_POOL\":\"testpool\",\"SRC_SHARE\":\"ct\",\"DEST_DISK\":\"user\",\"DEST_PATH\":\"$2\",\"DELETED_PATH\":\"$3\",\"SCHEDULE\":\"disabled\",\"RETENTION_DAYS\":\"0\",\"REMIND_SCHEDULE\":\"disabled\",\"MAX_CHANGES\":\"0\",\"LINK_MODE\":\"none\",\"LINK_JOB\":\"\",\"JOB_NOTIFY\":\"none\"}"
+}
+# shellcheck disable=SC2329  # called through check
+ufails() { "$PB" run ct >/dev/null 2>&1; grep -q 'LAST_RESULT="failed"' "$CFG/state/ct.state" && grep -q -- "$1" "$CFG/state/ct.state"; }
+setkey() { sed -i "s|^$1=.*|$1=\"$2\"|" $CFG/jobs/ct.cfg; }
+mkdir -p /mnt/testpool/ct/Docs; echo one > /mnt/testpool/ct/Docs/a.txt; echo two > /mnt/testpool/ct/Docs/b.txt
+check "save: share itself as the backup folder refused"    grep -q 'must be a folder inside the share' <<<"$(usave 1 pbbk '')"
+check "save: share that uses a pool refused"              grep -q "pbcached isn't one" <<<"$(usave 1 pbcached/ct '')"
+check "save: share that doesn't exist refused"            grep -q 'create it under Shares' <<<"$(usave 1 nosuch/ct '')"
+check "save: deleted-files folder in another share refused" grep -q 'same user share' <<<"$(usave 1 pbbk/ct pbcached/ct-deleted)"
+check "save: array-only share accepted"                   grep -q '"saved":"ct"' <<<"$(usave 1 pbbk/ct '')"
+check "status lists only array-only shares"               grep -q '"arrayShares":\["pbbk"\]' <<<"$(php_get '{"action":"status"}')"
+check "check ok"                                          "$PB" check ct
+"$PB" run ct >/dev/null 2>&1
+check "run writes into the user share"                    test -f /mnt/user/pbbk/ct/Docs/a.txt -a -f /mnt/user/pbbk/ct/Docs/b.txt
+rm /mnt/testpool/ct/Docs/b.txt; "$PB" run ct >/dev/null 2>&1
+URUN=$(find /mnt/user/pbbk/ct-deleted -mindepth 1 -maxdepth 1 -printf '%f\n' 2>/dev/null | head -1)
+check "deleted file moved to a run in the same share"     test -n "$URUN" -a -f "/mnt/user/pbbk/ct-deleted/$URUN/Docs/b.txt"
+"$PB" restore ct "$URUN" Docs/b.txt >/dev/null 2>&1
+check "restore from the user share"                       test -f /mnt/testpool/ct/Docs/b.txt
+setkey DEST_PATH pbbk
+check "script: share itself as the backup folder refused" bash -c "$PB check ct 2>&1 | grep -q 'must be a folder inside the share'"
+setkey DEST_PATH pbbk/ct; setkey DELETED_PATH other/ct-deleted
+check "script: deleted-files folder in another share refused" bash -c "$PB check ct 2>&1 | grep -q 'same user share'"
+setkey DELETED_PATH ""
+echo three > /mnt/testpool/ct/Docs/c.txt   # every refused run below must leave the backup without it
+sed -i 's/^shareUseCache=.*/shareUseCache="yes"/' $SH/pbbk.cfg
+check "run refused: share now uses a pool"                ufails "use only the array"
+check "page warns: share now uses a pool"                 grep -q '"destWarning":"The pbbk share' <<<"$(php_get '{"action":"status"}')"
+sed -i 's/^shareUseCache=.*/shareUseCache="no"/' $SH/pbbk.cfg
+mv $SH/pbbk.cfg $SH/pbbk.off
+check "run refused: share settings missing"               ufails "there is no pbbk share"
+mv $SH/pbbk.off $SH/pbbk.cfg
+mkdir /mnt/testpool/pbbk
+check "run refused: share also has a folder on a pool"    ufails "folder on the pool testpool"
+rmdir /mnt/testpool/pbbk
+disks_ini "${DISKS[@]}" disk3:Data:DISK_NP_DSBL
+check "run refused: an array disk is not mounted"         ufails "array disk disk3 is not mounted"
+disks_ini "${DISKS[@]}"
+check "refused runs wrote nothing"                        test ! -e /mnt/user/pbbk/ct/Docs/c.txt
+umount /mnt/user
+check "run refused: user shares not mounted"              ufails "user shares are not mounted"
+check "nothing written while unmounted"                   test ! -e /mnt/user/pbbk
+mount -t tmpfs user /mnt/user
+"$PB" run ct >/dev/null 2>&1
+check "run ok again once everything is back"              test -f /mnt/user/pbbk/ct/Docs/c.txt
+rm -f $CFG/jobs/ct.cfg $CFG/state/ct.state $SH/pbbk.cfg $SH/pbcached.cfg; rm -rf /mnt/testpool/ct; umount /mnt/user
+"$PB" apply-schedule >/dev/null
+
 echo; echo "container-only: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ] || status=1
 

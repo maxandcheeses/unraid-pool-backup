@@ -130,8 +130,9 @@ $pbCsrf = $var['csrf_token'] ?? '';
 
 <div id="pool-backup">
 <div class="pb-section pb-head"><span class="pb-head-title">Backup jobs</span><input type="button" id="pb-add" value="Add job"></div>
-<div class="pb-intro">Each job keeps a folder on another disk an exact copy of one share on a pool.
-  Files deleted or overwritten on the pool are moved to a dated folder in the job's deleted-files folder instead of being removed.</div>
+<div class="pb-intro">Each job keeps a folder on an array disk, another pool or an array-only user share an exact copy of one share on a pool.
+  Files deleted or overwritten on the pool are moved to a dated folder in the job's deleted-files folder instead of being removed,
+  unless the job is set to delete them immediately.</div>
 <div id="pb-jobs"><div class="pb-sub">loading...</div></div>
 
 <div class="pb-out-head" id="pb-out-head" style="display:none"><b id="pb-out-title"></b>
@@ -148,10 +149,15 @@ $pbCsrf = $var['csrf_token'] ?? '';
 <dl><dt>Share on the pool:</dt><dd><select name="SRC_SHARE"></select>
   <span class="pb-help">a top-level folder of the pool</span></dd></dl>
 <dl><dt>Back up to:</dt><dd><select name="DEST_DISK"></select>
-  <span class="pb-help">an array disk (protected by parity) or another pool</span></dd></dl>
+  <span class="pb-help">an array disk (protected by parity), another pool, or a user share that uses only the array
+  (spread over the array disks by the share's settings)</span></dd></dl>
 <dl><dt>Backup folder:</dt><dd><input type="text" name="DEST_PATH" class="pb-wide">
-  <span class="pb-help" id="pb-dest-full"></span></dd></dl>
-<dl><dt>Deleted-files folder:</dt><dd><input type="text" name="DELETED_PATH" class="pb-wide">
+  <span class="pb-help" id="pb-dest-full"></span><span class="pb-help" id="pb-dest-share"></span></dd></dl>
+<dl><dt>Deleted and overwritten files:</dt><dd><select name="KEEP_DELETED">
+  <option value="yes">Move to the deleted-files folder (can be restored)</option>
+  <option value="no">Delete immediately (not kept)</option></select>
+  <span class="pb-help" id="pb-keep-help"></span><span class="pb-help pb-warn" id="pb-keep-left"></span></dd></dl>
+<dl class="pb-keep-row"><dt>Deleted-files folder:</dt><dd><input type="text" name="DELETED_PATH" class="pb-wide">
   <span class="pb-help" id="pb-del-full"></span></dd></dl>
 <dl><dt>Run:</dt><dd><div id="pb-runs"></div><input type="hidden" name="SCHEDULE">
   <a id="pb-run-add" class="pb-link"><i class="fa fa-plus"></i> Add another time</a>
@@ -165,7 +171,7 @@ $pbCsrf = $var['csrf_token'] ?? '';
   <span class="pb-help" id="pb-link-help"></span></dd></dl>
 <dl><dt>Change limit:</dt><dd><span class="pb-unit"><input type="number" name="MAX_CHANGES" min="0" max="9999999" style="width:7em"> files</span>
   <span class="pb-help">a run that would delete or replace more files than this stops and notifies you; 0 = no limit</span></dd></dl>
-<dl><dt>Auto-delete after:</dt><dd><span class="pb-unit"><input type="number" name="RETENTION_DAYS" min="0" max="9999" style="width:7em"> days</span>
+<dl class="pb-keep-row"><dt>Auto-delete after:</dt><dd><span class="pb-unit"><input type="number" name="RETENTION_DAYS" min="0" max="9999" style="width:7em"> days</span>
   <span class="pb-help">deleted-files runs older than this are removed; 0 = keep until you empty them</span></dd></dl>
 <dl><dt>Notifications:</dt><dd><select name="JOB_NOTIFY">
   <option value="default">Use the global setting</option>
@@ -173,7 +179,7 @@ $pbCsrf = $var['csrf_token'] ?? '';
   <option value="all">Errors and completed runs</option>
   <option value="none">None</option></select>
   <span class="pb-help">what this job's runs, restores and reminders notify you about; the global setting is under Notifications below</span></dd></dl>
-<dl><dt>Reminder:</dt><dd><span class="pb-sched" data-field="REMIND_SCHEDULE" data-modes="disabled weekly monthly custom"></span>
+<dl class="pb-keep-row"><dt>Reminder:</dt><dd><span class="pb-sched" data-field="REMIND_SCHEDULE" data-modes="disabled weekly monthly custom"></span>
   <span class="pb-help">notify me while the deleted-files folder has anything in it</span></dd></dl>
 <dl><dt>&nbsp;</dt><dd><div class="pb-buttons"><input type="button" id="pb-save" value="Save job"><input type="button" id="pb-cancel" value="Cancel">
   <span id="pb-saved" class="pb-sub"></span></div></dd></dl>
@@ -399,8 +405,9 @@ $pbCsrf = $var['csrf_token'] ?? '';
   }
   function deletedCell(j) {
     var d = j.deleted, c = j.config, keep = +c.RETENTION_DAYS ? 'auto-delete after ' + c.RETENTION_DAYS + ' days' : 'kept until emptied';
-    var h = d.runs ? esc(human(d.bytes)) + ' in ' + d.runs + ' run' + (d.runs > 1 ? 's' : '') +
-      '<div class="pb-sub">' + esc(d.oldest) + (d.runs > 1 ? ' to ' + esc(d.newest) : '') + '</div>' : '<span class="pb-sub">empty</span>';
+    var gone = c.KEEP_DELETED === 'no' ? '<div class="pb-warn">deleted immediately: new runs keep nothing here</div>' : '';
+    var h = gone + (d.runs ? esc(human(d.bytes)) + ' in ' + d.runs + ' run' + (d.runs > 1 ? 's' : '') +
+      '<div class="pb-sub">' + esc(d.oldest) + (d.runs > 1 ? ' to ' + esc(d.newest) : '') + '</div>' : '<span class="pb-sub">empty</span>');
     h += '<div class="pb-sub">' + keep + '; reminder ' + esc(schedText(c.REMIND_SCHEDULE)) + '</div>';
     var u = d.untracked;
     if (u && u.count) {
@@ -442,7 +449,9 @@ $pbCsrf = $var['csrf_token'] ?? '';
     var c = j.config, notes = '', busy = j.running, blocked = j.running || !!j.problem;
     if (j.problem) notes += '<div class="pb-bad"><i class="fa fa-times-circle"></i> ' + esc(j.problem) + '</div>';
     if (!j.mounted.src) notes += '<div class="pb-warn"><i class="fa fa-exclamation-triangle"></i> pool ' + esc(c.SRC_POOL) + ' is not mounted</div>';
-    if (!j.mounted.dst) notes += '<div class="pb-warn"><i class="fa fa-exclamation-triangle"></i> ' + esc(c.DEST_DISK) + ' is not mounted</div>';
+    if (!j.mounted.dst) notes += '<div class="pb-warn"><i class="fa fa-exclamation-triangle"></i> ' +
+      (c.DEST_DISK === 'user' ? 'user shares are not mounted (the array is stopped)' : esc(c.DEST_DISK) + ' is not mounted') + '</div>';
+    if (j.destWarning) notes += '<div class="pb-warn"><i class="fa fa-exclamation-triangle"></i> ' + esc(j.destWarning) + '</div>';
     if (j.others.length) notes += '<div class="pb-warn"><i class="fa fa-exclamation-triangle"></i> The ' + esc(c.SRC_SHARE) +
       ' share also has a folder on ' + esc(j.others.join(', ')) + ': files deleted from the pool still show in the share until those copies are removed.</div>';
     function item(act, label, off, cls) {
@@ -552,6 +561,23 @@ $pbCsrf = $var['csrf_token'] ?? '';
 
 
   /* ---------- editor ---------- */
+  // Where a job backs up to, in words. DEST_DISK "user" = a user share, named by the backup folder's first folder.
+  function destName(disk, path) {
+    return disk === 'user' ? 'the ' + String(path || '').split('/')[0] + ' user share' : disk;
+  }
+  // Back up to: the user share option, then array disks, then pools, each under a heading. A saved destination
+  // that isn't mounted now is still listed, so editing the job doesn't silently change it.
+  function destOptions(dests, pools, val) {
+    var opt = function(v) { return '<option value="' + esc(v) + '">' + esc(v) + '</option>'; };
+    var disks = dests.filter(function(d) { return pools.indexOf(d) < 0; });
+    var mounted = dests.filter(function(d) { return pools.indexOf(d) >= 0; });
+    var h = '<option value="">- choose -</option>' +
+            '<optgroup label="User share"><option value="user">User share (array only)</option></optgroup>';
+    if (disks.length) h += '<optgroup label="Array disks">' + disks.map(opt).join('') + '</optgroup>';
+    if (mounted.length) h += '<optgroup label="Pools">' + mounted.map(opt).join('') + '</optgroup>';
+    if (val && val !== 'user' && dests.indexOf(val) < 0) h += '<optgroup label="Not mounted">' + opt(val) + '</optgroup>';
+    return h;
+  }
   function fillSelect($s, list, val, blank) {
     var h = blank ? '<option value="">' + blank + '</option>' : '';
     list.forEach(function(v) { h += '<option>' + esc(v) + '</option>'; });
@@ -566,16 +592,26 @@ $pbCsrf = $var['csrf_token'] ?? '';
     $ed.find('[name=DELETED_PATH]').attr('placeholder', dest + '-deleted');
     $('#pb-dest-full').text('/mnt/' + disk + '/' + dest);
     $('#pb-del-full').text('/mnt/' + disk + '/' + del);
+    var h = '';
+    if (disk === 'user') {
+      var sh = dest.split('/')[0], ok = state.arrayShares.indexOf(sh) >= 0;
+      h = 'The first folder (' + sh + ') is the user share. ' + (ok ? 'It uses only the array. ' :
+          'It must be a share that uses only the array (Primary storage: Array, no secondary storage). ') +
+          (state.arrayShares.length ? 'Shares that do: ' + state.arrayShares.join(', ') : 'No share does yet: create one under Shares.');
+    }
+    $('#pb-dest-share').text(h);
   }
   function openEditor(j) {
     var c = j ? j.config : {ENABLED: 'yes', SRC_POOL: '', SRC_SHARE: '', DEST_DISK: '', DEST_PATH: '', DELETED_PATH: '',
-      SCHEDULE: '0 3 * * *', MAX_CHANGES: '200', RETENTION_DAYS: '0', REMIND_SCHEDULE: '0 9 1 * *', LINK_MODE: 'none', LINK_JOB: '', JOB_NOTIFY: 'default'};
+      KEEP_DELETED: 'yes', SCHEDULE: '0 3 * * *', MAX_CHANGES: '200', RETENTION_DAYS: '0', REMIND_SCHEDULE: '0 9 1 * *', LINK_MODE: 'none', LINK_JOB: '', JOB_NOTIFY: 'default'};
     $('#pb-editor-title').text(j ? 'Edit job: ' + j.name : 'Add job');
+    edJob = j || null;
     $ed.find('[name=NEW]').val(j ? '' : '1');
     $ed.find('[name=JOB]').val(j ? j.name : '').prop('readonly', !!j);
     $ed.find('[name=ENABLED]').val(c.ENABLED);
+    $ed.find('[name=KEEP_DELETED]').val(c.KEEP_DELETED || 'yes'); keepHint();
     fillSelect($ed.find('[name=SRC_POOL]'), state.pools, c.SRC_POOL, '- choose -');
-    fillSelect($ed.find('[name=DEST_DISK]'), state.dests, c.DEST_DISK, '- choose -');
+    $ed.find('[name=DEST_DISK]').html(destOptions(state.dests, state.pools, c.DEST_DISK)).val(c.DEST_DISK || '');
     ['DEST_PATH', 'DELETED_PATH', 'MAX_CHANGES', 'RETENTION_DAYS'].forEach(function(k) { $ed.find('[name=' + k + ']').val(c[k]); });
     setRuns(c.SCHEDULE);
     schedSet($ed.find('[data-field=REMIND_SCHEDULE]'), c.REMIND_SCHEDULE);
@@ -590,6 +626,29 @@ $pbCsrf = $var['csrf_token'] ?? '';
     modalClose(); $ed.show(); pathHints();
     $('html, body').animate({scrollTop: $ed.offset().top - 60}, 200);
   }
+  // Deleted files: say what "delete immediately" gives up, and that the change limit is then the only brake.
+  // With delete immediately, the deleted-files folder, auto-delete and reminder rows only matter for runs kept
+  // before: hidden when there are none, shown with a note when there are. Hidden fields keep their values (they
+  // are still saved), so switching back brings them back.
+  var edJob = null;   // the job being edited, null for a new one
+  function keepLeft(j) {   // what is in a job's deleted-files folder, in words, or '' if nothing
+    var d = j && j.deleted, n = d ? +d.runs || 0 : 0, u = d && d.untracked ? +d.untracked.count || 0 : 0;
+    if (!n && !u) return '';
+    return (n ? n + ' run' + (n > 1 ? 's' : '') + ' (' + human(d.bytes) + ')' : '') + (n && u ? ' and ' : '') +
+           (u ? u + ' other item' + (u > 1 ? 's' : '') : '');
+  }
+  function keepHint() {
+    var del = $ed.find('[name=KEEP_DELETED]').val() === 'no', left = keepLeft(edJob);
+    $ed.find('.pb-keep-row').toggle(!del || !!left);
+    $('#pb-keep-left').text(del && left ? 'The settings below still apply to the ' + left + ' already in the deleted-files folder. ' +
+      'New runs keep nothing there. ' + (edJob.deleted.untracked && +edJob.deleted.untracked.count
+        ? 'Empty it and remove the other items by hand to hide these settings.' : 'Empty it to hide these settings.') : '');
+    $('#pb-keep-help').text(del
+      ? 'files deleted or overwritten on the pool are removed from the backup for good at the next run and can\'t be restored. ' +
+        'The change limit is then the only thing that stops a mass delete on the pool reaching the backup.'
+      : 'each run keeps what it removes or replaces in a dated folder, so it can be restored');
+  }
+  $ed.on('change', '[name=KEEP_DELETED]', keepHint);
   // Linked jobs: the job picker only shows when a link is chosen; the hint says what will happen.
   function linkHint() {
     var mode = $ed.find('[name=LINK_MODE]').val(), other = $ed.find('[name=LINK_JOB]').val() || 'the other job', h = '';
@@ -641,7 +700,8 @@ $pbCsrf = $var['csrf_token'] ?? '';
     if (act === 'run') {
       var f = followersOf(name).filter(function(o) { return o.config.ENABLED === 'yes'; }).map(function(o) { return o.name; });
       return swal({title: 'Run ' + name + ' now?', text: 'Copies ' + j.paths.src + ' to ' + j.paths.dst +
-        '. Files no longer on the pool are moved to the deleted-files folder. Large first runs can take hours.' +
+        (j.config.KEEP_DELETED === 'no' ? '. Files no longer on the pool are deleted from the backup for good (this job doesn\'t keep them).'
+                                          : '. Files no longer on the pool are moved to the deleted-files folder.') + ' Large first runs can take hours.' +
         (f.length ? ' Linked jobs start too: ' + f.join(', ') + '.' : ''),
         type: 'info', showCancelButton: true, confirmButtonText: 'Run', cancelButtonText: 'Cancel'},
         function(ok) { if (ok) start(name, 'run'); });
@@ -649,7 +709,7 @@ $pbCsrf = $var['csrf_token'] ?? '';
     if (act === 'empty') return emptyJob(name);
     if (act === 'delete') {
       return swal({title: 'Delete job ' + name + '?', text: 'Removes the job and its schedule. The backup folder and deleted files on ' +
-        j.config.DEST_DISK + ' are left in place.', type: 'warning', showCancelButton: true,
+        destName(j.config.DEST_DISK, j.config.DEST_PATH_EFF) + ' are left in place.', type: 'warning', showCancelButton: true,
         confirmButtonText: 'Delete job', cancelButtonText: 'Cancel'},
         function(ok) { if (ok) post('delete-job', {JOB: name}, function(d) { if (shownJob === name) shownJob = null; render(d); }); });
     }
@@ -664,7 +724,8 @@ $pbCsrf = $var['csrf_token'] ?? '';
   $('#pb-jobs').on('click', '.pb-force', function() {
     var name = $(this).data('job'), j = job(name);
     swal({title: 'Run ' + name + ' without the change limit?', text: 'The last run stopped because it would delete or replace more than ' +
-      j.config.MAX_CHANGES + ' files in ' + j.paths.dst + '. Use Dry run first to see the list. Removed and replaced files still go to the deleted-files folder.',
+      j.config.MAX_CHANGES + ' files in ' + j.paths.dst + '. Use Dry run first to see the list. ' + (j.config.KEEP_DELETED === 'no'
+        ? 'This job deletes them immediately: they can\'t be restored afterwards.' : 'Removed and replaced files still go to the deleted-files folder.'),
       type: 'warning', showCancelButton: true, confirmButtonText: 'Run with Force', cancelButtonText: 'Cancel'},
       function(ok) { if (ok) start(name, 'force'); });
   });

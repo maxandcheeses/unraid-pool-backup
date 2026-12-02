@@ -1,6 +1,7 @@
 <?php
 /* pool-backup webGUI backend.
- *   GET  action=status               global settings, every job (settings, last result, running, deleted files), pools, log
+ *   GET  action=status               global settings, every job (settings, last result, running, deleted files), pools,
+ *                                    destinations, user shares that use only the array, log
  *   GET  action=shares&pool=<pool>   top-level folders on a pool (the shares a job can back up)
  *   GET  action=sources&JOB=<job>    what a job can restore from: the backup and each deleted-files run
  *   GET  action=tree&JOB=&SRC=       everything in a restore source, as a nested tree (capped at TREE_MAX items)
@@ -24,15 +25,18 @@ const JOB_DIR   = CFG_DIR . '/jobs';
 const STATE_DIR = CFG_DIR . '/state';
 const GLOBAL_CONF = CFG_DIR . '/pool-backup.cfg';
 const POOLS_DIR = '/boot/config/pools';
+const SHARES_DIR = '/boot/config/shares';   // Unraid's user share settings, one <share>.cfg each
 const SCRIPT    = '/usr/local/emhttp/plugins/pool-backup/scripts/pool-backup';
 const RUN_DIR   = '/var/run/pool-backup';
 const LOG       = '/var/log/pool-backup.log';
 const RUN_GLOB  = '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]_[0-9][0-9][0-9][0-9][0-9][0-9]';
 const RESERVED  = ['user', 'user0', 'disks', 'remotes', 'addons', 'rootshare'];
+const USER_DEST = 'user';   // DEST_DISK for a user share: /mnt/user/<share>/..., <share> = the backup folder's first folder
 
 const GLOBAL_DEFAULTS = ['NOTIFY' => 'errors', 'REMIND_LEVEL' => 'alert', 'JOB_ORDER' => ''];   // JOB_ORDER: job names, space-separated
 const JOB_DEFAULTS = [
     'ENABLED' => 'yes', 'SRC_POOL' => '', 'SRC_SHARE' => '', 'DEST_DISK' => '', 'DEST_PATH' => '', 'DELETED_PATH' => '',
+    'KEEP_DELETED' => 'yes',   // yes = deleted and overwritten files go to a dated run folder; no = deleted at once
     'SCHEDULE' => 'disabled', 'RETENTION_DAYS' => '0', 'REMIND_SCHEDULE' => 'disabled', 'MAX_CHANGES' => '200',
     'LINK_MODE' => 'none', 'LINK_JOB' => '',
     'JOB_NOTIFY' => 'default',   // default = the global NOTIFY setting; none | errors | all override it for this job   // also run with (parallel) or after (sequence) another job
@@ -85,6 +89,24 @@ function is_mounted($name) {
         foreach (@file('/proc/mounts', FILE_IGNORE_NEW_LINES) ?: [] as $l) $mounts[explode(' ', $l)[1] ?? ''] = true;
     }
     return isset($mounts["/mnt/$name"]);
+}
+
+/* A disk or pool name, or USER_DEST. Same as the script's valid_dest. */
+function valid_dest($d) { return $d === USER_DEST || (preg_match(RE_DEV, $d) && !in_array($d, RESERVED, true)); }
+
+/* User shares that use only the array (Primary storage: Array, no secondary): the ones a backup may go to.
+ * Their settings use camelCase keys, so they are read here rather than with read_conf. */
+function array_shares() {
+    $s = [];
+    foreach (glob(SHARES_DIR . '/*.cfg') ?: [] as $f) {
+        $n = basename($f, '.cfg');
+        if (!preg_match('/^' . NAME_PART . '$/D', $n)) continue;
+        $use = '';
+        foreach (@file($f, FILE_IGNORE_NEW_LINES) ?: [] as $l) if (preg_match('/^shareUseCache="(.*)"\s*$/D', $l, $m)) $use = $m[1];
+        if ($use === 'no') $s[] = $n;
+    }
+    natcasesort($s);
+    return array_values($s);
 }
 
 function pools() {   // configured pools, mounted or not
@@ -207,6 +229,10 @@ function job_status($name) {
     $c = load_job($name);
     $del = '/mnt/' . $c['DEST_DISK'] . '/' . $c['DELETED_PATH_EFF'];
     $chk = script(['check', $name]);
+    // A user-share destination whose share stopped using only the array: runs will refuse, so say so now.
+    $share = explode('/', $c['DEST_PATH_EFF'])[0];
+    $warn = $c['DEST_DISK'] === USER_DEST && $chk['ok'] && !in_array($share, array_shares(), true)
+        ? "The $share share doesn't exist or doesn't use only the array, so runs will refuse to start" : '';
     return [
         'name'    => $name,
         'config'  => $c,
@@ -216,6 +242,7 @@ function job_status($name) {
                       'dst' => '/mnt/' . $c['DEST_DISK'] . '/' . $c['DEST_PATH_EFF'], 'del' => $del],
         'deleted' => deleted_info($del),
         'problem' => $chk['ok'] ? '' : $chk['output'],
+        'destWarning' => $warn,
         'others'  => other_copies($c),
         'mounted' => ['src' => is_mounted($c['SRC_POOL']), 'dst' => is_mounted($c['DEST_DISK'])],
         'output'  => output_tail($name),
@@ -233,6 +260,7 @@ function status() {
         'jobs'   => array_map('job_status', job_names()),
         'pools'  => pools(),
         'dests'  => destinations(),
+        'arrayShares' => array_shares(),
         'log'    => recent_log(),
     ];
 }
@@ -401,11 +429,12 @@ if ($action === 'save-job') {
     $c['REMIND_SCHEDULE'] = preg_replace('/\s+/', ' ', $c['REMIND_SCHEDULE']);
 
     if (!in_array($c['ENABLED'], ['yes', 'no'], true)) fail('Invalid enabled value');
+    if (!in_array($c['KEEP_DELETED'], ['yes', 'no'], true)) fail('Invalid setting for deleted files');
     if (!in_array($c['SRC_POOL'], pools(), true)) fail('Choose a source pool');
     if (!preg_match('/^' . NAME_PART . '$/D', $c['SRC_SHARE'])) fail('Choose a share');
     if (!is_dir('/mnt/' . $c['SRC_POOL'] . '/' . $c['SRC_SHARE']) && is_mounted($c['SRC_POOL']))
         fail('/mnt/' . $c['SRC_POOL'] . '/' . $c['SRC_SHARE'] . ' does not exist');
-    if (!preg_match(RE_DEV, $c['DEST_DISK']) || in_array($c['DEST_DISK'], RESERVED, true)) fail('Choose a destination disk or pool');
+    if (!valid_dest($c['DEST_DISK'])) fail('Choose where to back up to');
     if ($c['DEST_DISK'] === $c['SRC_POOL']) fail('The destination must be a different disk or pool than the source');
     $dest = $c['DEST_PATH'] !== '' ? $c['DEST_PATH'] : 'backups/' . $c['SRC_SHARE'];
     $del = $c['DELETED_PATH'] !== '' ? $c['DELETED_PATH'] : $dest . '-deleted';
@@ -414,6 +443,15 @@ if ($action === 'save-job') {
         if (explode('/', $p)[0] === $c['SRC_SHARE'])
             fail("The $label can't start with " . $c['SRC_SHARE'] . '/: that folder would become part of the ' .
                  $c['SRC_SHARE'] . ' share. Use something like backups/' . $c['SRC_SHARE']);
+    }
+    if ($c['DEST_DISK'] === USER_DEST) {   // same rules as the script's job_problem, plus the share must use only the array
+        $share = explode('/', $dest)[0];
+        if (strpos($dest, '/') === false)
+            fail("With a user share the backup folder must be a folder inside the share, for example $dest/" . $c['SRC_SHARE']);
+        if (explode('/', $del)[0] !== $share) fail("The deleted-files folder must be in the same user share as the backup ($share)");
+        if (!in_array($share, array_shares(), true))
+            fail("The backup folder's first folder must be a user share that uses only the array (Primary storage: Array, no " .
+                 "secondary storage). $share isn't one" . (is_file(SHARES_DIR . "/$share.cfg") ? '' : ': create it under Shares first') . '.');
     }
     if (strpos("$del/", "$dest/") === 0) fail("The deleted-files folder can't be inside the backup folder");
     if (strpos("$dest/", "$del/") === 0) fail("The backup folder can't be inside the deleted-files folder");

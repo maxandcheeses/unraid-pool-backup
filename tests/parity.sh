@@ -1,7 +1,7 @@
 #!/bin/bash
 # shellcheck disable=SC2016  # $... in single quotes is PHP code and a test input, on purpose
 # Validation parity: the engine (bash) and the page's backend (PHP) must accept and reject exactly the same
-# job names, pool/disk names, share names, folders, schedules, run times and restore paths (see AGENTS.md).
+# job names, pool/disk names, destinations, share names, folders, schedules, run times and restore paths (see AGENTS.md).
 # This feeds both the same inputs, including tricky ones, and fails on any disagreement.
 # Needs bash and php only; no root, no Unraid.
 set -u
@@ -21,6 +21,7 @@ cases() {
   for v in backup photos-2024 a_b a9 "" A abc- -abc "a b" a.b "abc"$'\n' $'\n'abc 12345678901234567890123456789012345678901 \
            1234567890123456789012345678901234567890; do printf 'job\t%s\0' "$v"; done
   for v in cache disk1 media-pool pool_2 user user0 disks rootshare "" "a b" ../x disk1$'\n' "disk 1" users; do printf 'dev\t%s\0' "$v"; done
+  for v in disk1 cache user user0 User users "user " user$'\n' disks "" "a b"; do printf 'dest\t%s\0' "$v"; done
   for v in Media "TV Shows" "Bob's" "a(b)+c,d@e" .hidden ..  . "" -x "a/b" "Ünïcode" Media$'\n' "x"$'\t' "[1080p]"; do
     printf 'share\t%s\0' "$v"; done
   for v in backups backups/photos "backups/My Photos (2024)" /abs backups/ /backups a//b a/./b a/../b .. backups$'\n' "" \
@@ -42,7 +43,7 @@ cases > "$TMP/cases"
   while IFS= read -r -d '' rec; do
     k=${rec%%$'\t'*} v=${rec#*$'\t'}   # not read's field splitting: it would trim tabs from the value
     case $k in
-      job) f=valid_job_name ;; dev) f=valid_dev ;; share) f=valid_share ;; rel) f=valid_rel ;;
+      job) f=valid_job_name ;; dev) f=valid_dev ;; dest) f=valid_dest ;; share) f=valid_share ;; rel) f=valid_rel ;;
       cron) f=valid_sched ;; runs) f=valid_runs ;; restore) f=valid_restore_path ;;
     esac
     if $f "$v"; then echo 1; else echo 0; fi
@@ -53,8 +54,8 @@ cases > "$TMP/cases"
 # it handles a request on load).
 php -r '
 $src = file_get_contents($argv[1]);
-preg_match_all("~^(const (NAME_PART|RE_[A-Z]+|RESERVED) *=.*;)\s*(//.*)?\$~m", $src, $m); eval(implode("\n", $m[1]));
-foreach (["valid_rel", "valid_restore_path"] as $fn) {
+preg_match_all("~^(const (NAME_PART|RE_[A-Z]+|RESERVED|USER_DEST) *=.*;)\s*(//.*)?\$~m", $src, $m); eval(implode("\n", $m[1]));
+foreach (["valid_rel", "valid_restore_path", "valid_dest"] as $fn) {
   preg_match("/^function $fn\(.*?}\$/ms", $src, $f) or exit("no $fn in exec.php\n"); eval($f[0]);
 }
 foreach (explode("\0", rtrim(file_get_contents($argv[2]), "\0")) as $rec) {
@@ -62,6 +63,7 @@ foreach (explode("\0", rtrim(file_get_contents($argv[2]), "\0")) as $rec) {
   switch ($k) {
     case "job":     $ok = preg_match(RE_JOB, $v); break;
     case "dev":     $ok = preg_match(RE_DEV, $v) && !in_array($v, RESERVED, true); break;
+    case "dest":    $ok = valid_dest($v); break;
     case "share":   $ok = preg_match("/^" . NAME_PART . "\$/D", $v); break;
     case "rel":     $ok = valid_rel($v); break;
     case "cron":    $ok = preg_match(RE_CRON, $v); break;

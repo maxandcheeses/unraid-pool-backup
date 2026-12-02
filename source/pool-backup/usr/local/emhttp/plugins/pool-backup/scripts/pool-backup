@@ -1,5 +1,6 @@
 #!/bin/bash
-# pool-backup - back up a share on an Unraid pool to a folder on an array disk (or another pool), on a schedule.
+# pool-backup - back up a share on an Unraid pool to a folder on an array disk, another pool, or a user share that
+# uses only the array, on a schedule.
 # Each run makes the backup an exact copy of the share. Files deleted or overwritten on the pool are moved
 # into a dated folder (<deleted-files folder>/YYYY-MM-DD_HHMMSS/) instead of being removed, so mistakes can be undone.
 #
@@ -42,16 +43,21 @@ LOG_MAX_LINES=2000
 RUN_GLOB='[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]_[0-9][0-9][0-9][0-9][0-9][0-9]'   # deleted-file run folders
 RSYNC_OPTS=(-aHX --delete --mkpath)
 SHOW_CHANGES=50                 # dry-run lists this many changed files
+POOLS_DIR=/boot/config/pools    # one <pool>.cfg per pool
+SHARES_DIR=/boot/config/shares  # one <share>.cfg per user share (Unraid's share settings)
+DISKS_INI=/var/local/emhttp/disks.ini   # Unraid's current state of every disk
+# DEST_DISK="user": the backup goes to /mnt/user/<share>/..., where <share> is the backup folder's first folder.
 
 # Every setting a config file may hold. Only these names are read; the files are parsed, never sourced.
 GLOBAL_KEYS="NOTIFY REMIND_LEVEL JOB_ORDER"
-JOB_KEYS="ENABLED SRC_POOL SRC_SHARE DEST_DISK DEST_PATH DELETED_PATH SCHEDULE RETENTION_DAYS REMIND_SCHEDULE MAX_CHANGES LINK_MODE LINK_JOB JOB_NOTIFY"
+JOB_KEYS="ENABLED SRC_POOL SRC_SHARE DEST_DISK DEST_PATH DELETED_PATH KEEP_DELETED SCHEDULE RETENTION_DAYS REMIND_SCHEDULE MAX_CHANGES LINK_MODE LINK_JOB JOB_NOTIFY"
 STATE_KEYS="LAST_RUN LAST_RESULT LAST_SUMMARY LAST_OK"
 
 # Generic defaults only - nothing site-specific.
 global_defaults() { NOTIFY=errors REMIND_LEVEL=alert JOB_ORDER=""; }   # JOB_ORDER: job names in display order
 job_defaults() {
   ENABLED=yes SRC_POOL="" SRC_SHARE="" DEST_DISK="" DEST_PATH="" DELETED_PATH=""
+  KEEP_DELETED=yes             # yes: deleted and overwritten files go to a dated run folder | no: deleted at once
   SCHEDULE=disabled RETENTION_DAYS=0 REMIND_SCHEDULE=disabled MAX_CHANGES=200
   JOB_NOTIFY=default           # default (the global NOTIFY) | none | errors | all
   LINK_MODE=none LINK_JOB=""   # none | after (in sequence) | after-ok (in sequence, only if it succeeded) | with (in parallel)
@@ -120,6 +126,7 @@ valid_job_name() { [[ $1 =~ ^[a-z0-9][a-z0-9_-]{0,39}$ ]]; }
 valid_dev() {     # pool or disk name, as mounted under /mnt
   [[ $1 =~ ^[A-Za-z0-9_-]+$ ]] && [[ ! $1 =~ ^(user|user0|disks|remotes|addons|rootshare)$ ]]
 }
+valid_dest()  { [ "$1" = user ] || valid_dev "$1"; }   # a disk or pool, or user = a user share
 valid_share() { [[ $1 =~ ^${NAME_PART}$ ]]; }
 valid_rel()   { [[ $1 =~ ^${NAME_PART}(/${NAME_PART})*$ ]]; }   # no leading /, no . or .. parts
 valid_cron()  { [[ $1 =~ ^[0-9*/,-]+([[:space:]]+[0-9*/,-]+){4}$ ]]; }
@@ -131,7 +138,7 @@ run_times()   { [ "$1" = disabled ] || tr ';' '\n' <<<"$1" | sed 's/^[[:space:]]
 job_problem() {  # prints what is wrong with the loaded job, or nothing
   valid_dev "$SRC_POOL"     || { echo "invalid source pool '$SRC_POOL'"; return 0; }
   valid_share "$SRC_SHARE"  || { echo "invalid source share '$SRC_SHARE'"; return 0; }
-  valid_dev "$DEST_DISK"    || { echo "invalid destination '$DEST_DISK'"; return 0; }
+  valid_dest "$DEST_DISK"   || { echo "invalid destination '$DEST_DISK'"; return 0; }
   [ "$DEST_DISK" != "$SRC_POOL" ] || { echo "the destination must be a different disk or pool than the source"; return 0; }
   valid_rel "$DEST_PATH"    || { echo "invalid backup folder '$DEST_PATH'"; return 0; }
   valid_rel "$DELETED_PATH" || { echo "invalid deleted-files folder '$DELETED_PATH'"; return 0; }
@@ -141,6 +148,14 @@ job_problem() {  # prints what is wrong with the loaded job, or nothing
       echo "'$p' starts with '$SRC_SHARE', so it would become part of the $SRC_SHARE share; use e.g. backups/$SRC_SHARE"
       return 0; }
   done
+  if [ "$DEST_DISK" = user ]; then
+    # The first folder is the user share. The deleted-files folder stays in the same share, so moving a file
+    # there is a rename on the disk it is on, not a copy to whichever disk another share would pick.
+    [[ $DEST_PATH == */* ]] || {
+      echo "with a user share the backup folder must be a folder inside the share, e.g. $DEST_PATH/$SRC_SHARE"; return 0; }
+    [ "${DELETED_PATH%%/*}" = "${DEST_PATH%%/*}" ] || {
+      echo "the deleted-files folder must be in the same user share as the backup (${DEST_PATH%%/*})"; return 0; }
+  fi
   case "$DELETED_PATH/" in "$DEST_PATH/"*) echo "the deleted-files folder can't be inside the backup folder"; return 0 ;; esac
   case "$DEST_PATH/" in "$DELETED_PATH/"*) echo "the backup folder can't be inside the deleted-files folder"; return 0 ;; esac
   valid_runs "$SCHEDULE"         || { echo "invalid schedule '$SCHEDULE'"; return 0; }
@@ -148,6 +163,7 @@ job_problem() {  # prints what is wrong with the loaded job, or nothing
   [[ $RETENTION_DAYS =~ ^[0-9]{1,4}$ ]] || { echo "invalid retention '$RETENTION_DAYS'"; return 0; }
   [[ $MAX_CHANGES =~ ^[0-9]{1,7}$ ]]    || { echo "invalid change limit '$MAX_CHANGES'"; return 0; }
   [[ $ENABLED =~ ^(yes|no)$ ]]          || { echo "invalid enabled value '$ENABLED'"; return 0; }
+  [[ $KEEP_DELETED =~ ^(yes|no)$ ]]     || { echo "invalid keep-deleted value '$KEEP_DELETED'"; return 0; }
   [[ $JOB_NOTIFY =~ ^(default|none|errors|all)$ ]] || { echo "invalid notification setting '$JOB_NOTIFY'"; return 0; }
   [[ $LINK_MODE =~ ^(none|after|after-ok|with)$ ]] || { echo "invalid link mode '$LINK_MODE'"; return 0; }
   if [ "$LINK_MODE" != none ]; then
@@ -267,6 +283,50 @@ take_lock() {
 
 is_mounted() { mountpoint -q "/mnt/$1" 2>/dev/null; }
 
+unmounted() {  # what to say when the destination isn't mounted
+  if [ "$DEST_DISK" = user ]; then echo "user shares are not mounted (is the array started?)"; else echo "$DEST_DISK is not mounted"; fi
+}
+
+share_setting() {  # share key: a value from Unraid's settings for a user share (keys there are camelCase)
+  sed -n "s/^$2=\"\(.*\)\"[[:space:]]*\$/\1/p" "$SHARES_DIR/$1.cfg" 2>/dev/null | tail -n 1
+}
+
+data_disks() {  # array data disk slots that have a disk (present, or missing and emulated): one name per line
+  awk -F'"' '
+    function flush() { if (type == "Data" && status != "DISK_NP" && name != "") print name; name = type = status = "" }
+    /^\[/ { flush() }  /^name=/ { name = $2 }  /^type=/ { type = $2 }  /^status=/ { status = $2 }
+    END { flush() }' "$DISKS_INI"
+}
+
+# Checks for a user-share destination, before every run: the files must end up on array disks, never on a pool,
+# and every array disk must be there (a missing disk's files would look deleted from the backup and be copied
+# again to the others). Prints the problem or nothing.
+user_dest_problem() {
+  local share=${DEST_PATH%%/*} f n d disks=0
+  is_mounted user || { unmounted; return 0; }
+  [ -f "$SHARES_DIR/$share.cfg" ] || {
+    echo "there is no $share share: create it under Shares with Primary storage: Array and no secondary storage"; return 0; }
+  [ "$(share_setting "$share" shareUseCache)" = no ] || {
+    echo "the $share share doesn't use only the array (set Primary storage: Array and no secondary storage), so the backup could end up on a pool"
+    return 0; }
+  for f in "$POOLS_DIR"/*.cfg; do
+    [ -f "$f" ] || continue
+    n=$(basename "$f" .cfg)
+    if valid_dev "$n" && [ -e "/mnt/$n/$share" ]; then
+      echo "the $share share also has a folder on the pool $n, so part of the backup could be on the pool: move it to the array first"
+      return 0
+    fi
+  done
+  [ -r "$DISKS_INI" ] || { echo "can't read the array's disks ($DISKS_INI)"; return 0; }
+  while IFS= read -r d; do
+    disks=$((disks + 1))
+    if ! valid_dev "$d" || ! is_mounted "$d"; then
+      echo "array disk $d is not mounted: refusing to back up to a user share while a disk is missing"; return 0
+    fi
+  done < <(data_disks)
+  [ "$disks" -gt 0 ] || echo "the array has no data disks"
+}
+
 other_copies() {  # disks/pools (other than the source pool) that also have a top-level folder named like the share
   local d n out=""
   for d in /mnt/*/; do
@@ -320,7 +380,11 @@ preflight() {  # checks shared by run and dry-run; prints the problem or nothing
   local p; p=$(job_problem)
   [ -z "$p" ] || { echo "$p"; return 0; }
   is_mounted "$SRC_POOL"  || { echo "pool $SRC_POOL is not mounted"; return 0; }
-  is_mounted "$DEST_DISK" || { echo "$DEST_DISK is not mounted"; return 0; }
+  if [ "$DEST_DISK" = user ]; then
+    p=$(user_dest_problem); [ -z "$p" ] || { echo "$p"; return 0; }
+  else
+    is_mounted "$DEST_DISK" || { echo "$DEST_DISK is not mounted"; return 0; }
+  fi
   [ -d "$SRC" ] || { echo "$SRC does not exist"; return 0; }
   [ -n "$(find "$SRC" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null)" ] \
     || { echo "$SRC is empty - refusing to sync (it would empty the backup)"; return 0; }
@@ -373,10 +437,17 @@ cmd_run() {
     fail_run "would delete $DELETED and replace $CHANGED files, more than the limit of $MAX_CHANGES. Check $SRC, then run once with Force if this is intended."
   fi
 
-  del_dir="$DEL_ROOT/$(date +%F_%H%M%S)"
+  local -a keep_opts=()
+  del_dir=""
+  if [ "$KEEP_DELETED" = yes ]; then
+    del_dir="$DEL_ROOT/$(date +%F_%H%M%S)"
+    keep_opts=(--backup --backup-dir="$del_dir")
+  elif [ $((DELETED + CHANGED)) -gt 0 ]; then
+    log "deleting $DELETED and replacing $CHANGED file(s) in the backup without keeping them (job set to delete immediately)"
+  fi
   mkdir -p "$RUN_DIR"
   err="$RUN_DIR/$JOB.rsync-err"
-  rsync "${RSYNC_OPTS[@]}" --backup --backup-dir="$del_dir" "$SRC/" "$DST/" 2>"$err" || rc=$?
+  rsync "${RSYNC_OPTS[@]}" "${keep_opts[@]}" "$SRC/" "$DST/" 2>"$err" || rc=$?
   # 24 = files vanished while copying (e.g. renamed mid-run): harmless, the next run picks them up
   if [ $rc -ne 0 ] && [ $rc -ne 24 ]; then
     fail_run "rsync exited with code $rc: $(tail -n 3 "$err" | tr '\n' ' ')"
@@ -384,7 +455,8 @@ cmd_run() {
 
   prune_runs
   summary="$NEW new, $CHANGED changed, $DELETED deleted"
-  if [ -d "$del_dir" ]; then summary+="; old versions kept in $del_dir"; fi
+  if [ -n "$del_dir" ] && [ -d "$del_dir" ]; then summary+="; old versions kept in $del_dir"
+  elif [ "$KEEP_DELETED" = no ] && [ $((DELETED + CHANGED)) -gt 0 ]; then summary+="; old versions not kept"; fi
   if [ -n "$others" ]; then summary+="; warning: share also on $others"; fi
   log "done: $summary"
   save_state ok "$summary"
@@ -407,7 +479,8 @@ cmd_dry_run() {
   if [ -n "$others" ]; then echo "WARNING: the $SRC_SHARE share also has a folder on: $others"; fi
   n=$(grep -c '' <<<"$PLAN" || true)
   if [ -n "$PLAN" ]; then
-    echo; echo "Changes (> new or changed file, *deleting = removed from the backup, moved to the deleted-files folder):"
+    local gone="moved to the deleted-files folder"; [ "$KEEP_DELETED" = yes ] || gone="deleted for good"
+    echo; echo "Changes (> new or changed file, *deleting = removed from the backup, $gone; changed files' old versions too):"
     head -n "$SHOW_CHANGES" <<<"$PLAN"
     if [ "$n" -gt "$SHOW_CHANGES" ]; then echo "... and $((n - SHOW_CHANGES)) more"; fi
   else
@@ -426,6 +499,7 @@ cmd_status() {
   echo "  backup:   $DST"
   echo "  deleted:  $DEL_ROOT  (${#RUNS[@]} runs, $(human "$DEL_SIZE")${RUNS[0]:+, ${RUNS[0]} to ${RUNS[-1]}})"
   local u; u=$(untracked_note); if [ -n "$u" ]; then echo "  WARNING:  $u"; fi
+  if [ "$KEEP_DELETED" = no ]; then echo "  old files: deleted immediately (not kept in the deleted-files folder)"; fi
   local keep="after $RETENTION_DAYS days"; [ "$RETENTION_DAYS" != 0 ] || keep="never"
   echo "  schedule: ${SCHEDULE//;/; }   reminder: $REMIND_SCHEDULE   auto-delete: $keep   change limit: $MAX_CHANGES"
   echo "  notify:   $NOTIFY$([ "$JOB_NOTIFY" = default ] && echo " (global setting)" || echo " (this job's own setting)")"
@@ -511,7 +585,7 @@ cmd_discard() {
   fi
   [ ${#items[@]} -gt 0 ] || die "usage: pool-backup discard <job> [--from-file FILE] <run>[/path]..."
   take_lock
-  is_mounted "$DEST_DISK" || die "$DEST_DISK is not mounted"
+  is_mounted "$DEST_DISK" || die "$(unmounted)"
   for p in "${items[@]}"; do
     p=${p%/}; run=${p%%/*}; rest=${p#"$run"}; rest=${rest#/}
     [[ $run =~ $RUN_RE ]] || die "not a deleted-files run: $run"
@@ -588,7 +662,7 @@ cmd_restore() {
   take_lock
   p=$(job_problem); [ -z "$p" ] || die "cannot restore: $p"
   root=$(restore_root "$source") || die "unknown source '$source' - use backup or a run folder name (pool-backup sources $JOB)"
-  is_mounted "$DEST_DISK" || die "$DEST_DISK is not mounted"
+  is_mounted "$DEST_DISK" || die "$(unmounted)"
   is_mounted "$SRC_POOL"  || die "pool $SRC_POOL is not mounted"
   [ -d "$root" ] || die "$root does not exist"
   # Removing only ever applies to a deleted-files run: the backup itself is never touched by a restore.

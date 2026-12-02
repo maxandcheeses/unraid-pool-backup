@@ -1,8 +1,8 @@
 # AGENTS.md
 
 Guidance for AI coding agents working in this repo: **Pool Backup** (`pool-backup`), an Unraid plugin that
-mirrors a share on a pool to a folder on an array disk (or another pool) with rsync, moving deleted and
-overwritten files into dated folders instead of removing them. See `README.md` for what it does for users.
+mirrors a share on a pool to a folder on an array disk, another pool or an array-only user share with rsync,
+moving deleted and overwritten files into dated folders instead of removing them (or, per job, deleting them). See `README.md` for what it does for users.
 
 ## Layout
 
@@ -53,6 +53,10 @@ all of it. Dry run never starts linked jobs.
 - The deleted-files folder must never be inside the backup folder (rsync `--delete` would remove it), nor the
   other way round. Both writers reject this, and so does `job_problem`.
 - Neither folder may start with the share's name (it would join the share; see README).
+- A user-share destination (`DEST_DISK="user"`, the backup folder's first folder is the share) must use only the
+  array (`shareUseCache="no"` in `/boot/config/shares/<share>.cfg`), checked on save and by `user_dest_problem`
+  before every run, which also refuses while any array disk in `disks.ini` is unmounted or a pool has a folder
+  with the share's name. Both folders stay in that one share. Restore and discard only need `/mnt/user` mounted.
 - Only folders matching `RUN_GLOB` (`YYYY-MM-DD_HHMMSS`) are ever deleted by `prune` or `empty`, and `discard`
   (and the backend's `discard` action) only accepts paths inside such a folder. Untracked items are never deleted.
 - Test destructive changes against a throwaway share, never a user's real data.
