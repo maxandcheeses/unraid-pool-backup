@@ -80,7 +80,8 @@ send_notify() {  # importance subject description
   # Detached and capped: delivery (email, agents) can be slow or hang, and must not hold up the job or keep its
   # lock (9>&-), or the job would show as running and refuse Run with Force until the mail server gave up.
   if [ -x "$n" ]; then
-    setsid timeout 300 "$n" -e "Pool Backup" -i "$1" -s "$2" -d "$3" >/dev/null 2>&1 < /dev/null 9>&- &
+    # -l: clicking the notification opens the plugin's page; email and agents get the full URL as "Link:".
+    setsid timeout 300 "$n" -e "Pool Backup" -i "$1" -s "$2" -d "$3" -l /Settings/PoolBackup >/dev/null 2>&1 < /dev/null 9>&- &
   fi
 }
 notify() {  # normal|alert subject description - filtered by NOTIFY
@@ -539,7 +540,7 @@ cmd_discard() {
 valid_restore_path() {  # relative path inside a share: no leading /, no empty, . or .. parts, no newline
   local p=$1 part
   local -a parts
-  if [ -z "$p" ] || [[ $p == /* ]] || [[ $p == *$'\n'* ]]; then return 1; fi
+  if [ -z "$p" ] || [[ $p == /* ]] || [[ $p == */ ]] || [[ $p == *$'\n'* ]]; then return 1; fi   # read drops a final empty part
   IFS=/ read -ra parts <<<"$p"
   for part in "${parts[@]}"; do
     case $part in ''|.|..) return 1 ;; esac

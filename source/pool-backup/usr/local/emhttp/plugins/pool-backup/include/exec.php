@@ -41,10 +41,11 @@ const LINK_MODES = ['none', 'after', 'after-ok', 'with'];
 const STATE_DEFAULTS = ['LAST_RUN' => '', 'LAST_RESULT' => '', 'LAST_SUMMARY' => '', 'LAST_OK' => ''];
 
 const NAME_PART = '[A-Za-z0-9][A-Za-z0-9._ ()+,@-]*';   // same as the script's NAME_PART
-const RE_JOB  = '/^[a-z0-9][a-z0-9_-]{0,39}$/';
-const RE_DEV  = '/^[A-Za-z0-9_-]+$/';
-const RE_CRON = '/^(disabled|[0-9*\/,-]+(\s+[0-9*\/,-]+){4})$/';
-const RE_RUNS = '/^(disabled|[0-9*\/,-]+(\s+[0-9*\/,-]+){4}(\s*;\s*[0-9*\/,-]+(\s+[0-9*\/,-]+){4})*)$/';   // run times, same as valid_runs
+// Patterns that check a whole value end in $/D: without D, $ also matches before a final newline, which bash's =~ doesn't.
+const RE_JOB  = '/^[a-z0-9][a-z0-9_-]{0,39}$/D';
+const RE_DEV  = '/^[A-Za-z0-9_-]+$/D';
+const RE_CRON = '/^(disabled|[0-9*\/,-]+(\s+[0-9*\/,-]+){4})$/D';
+const RE_RUNS = '/^(disabled|[0-9*\/,-]+(\s+[0-9*\/,-]+){4}(\s*;\s*[0-9*\/,-]+(\s+[0-9*\/,-]+){4})*)$/D';   // run times, same as valid_runs
 const MAX_RUNS = 24;
 
 function fail($msg, $code = 400) { http_response_code($code); echo json_encode(['error' => $msg]); exit; }
@@ -108,7 +109,7 @@ function shares($pool) {
     $s = [];
     foreach (glob("/mnt/$pool/*", GLOB_ONLYDIR) ?: [] as $dir) {
         $n = basename($dir);
-        if (preg_match('/^' . NAME_PART . '$/', $n)) $s[] = $n;
+        if (preg_match('/^' . NAME_PART . '$/D', $n)) $s[] = $n;
     }
     natcasesort($s);
     return array_values($s);
@@ -181,7 +182,7 @@ function deleted_info($dir) {
     $untracked = [];
     foreach (is_dir($dir) ? (scandir($dir) ?: []) : [] as $n) {
         if ($n === '.' || $n === '..') continue;
-        if (preg_match('/^\d{4}-\d{2}-\d{2}_\d{6}$/', $n) && is_dir("$dir/$n")) continue;
+        if (preg_match('/^\d{4}-\d{2}-\d{2}_\d{6}$/D', $n) && is_dir("$dir/$n")) continue;
         $untracked[] = $n;
     }
     return ['runs' => count($runs), 'oldest' => $runs[0] ?? '', 'newest' => end($runs) ?: '',
@@ -249,7 +250,7 @@ function existing_job() {
 }
 
 function clean_rel($v) { return trim(preg_replace('#/+#', '/', trim($v)), '/'); }
-function valid_rel($v) { return (bool)preg_match('#^' . NAME_PART . '(/' . NAME_PART . ')*$#', $v); }
+function valid_rel($v) { return (bool)preg_match('#^' . NAME_PART . '(/' . NAME_PART . ')*$#D', $v); }
 
 /* ---------- restore ---------- */
 
@@ -266,7 +267,7 @@ function valid_restore_path($p) {
 function restore_root($c, $source) {   // folder a source restores from, or null
     $dst = '/mnt/' . $c['DEST_DISK'] . '/' . $c['DEST_PATH_EFF'];
     if ($source === 'backup') return $dst;
-    if (preg_match('/^\d{4}-\d{2}-\d{2}_\d{6}$/', $source)) return '/mnt/' . $c['DEST_DISK'] . '/' . $c['DELETED_PATH_EFF'] . '/' . $source;
+    if (preg_match('/^\d{4}-\d{2}-\d{2}_\d{6}$/D', $source)) return '/mnt/' . $c['DEST_DISK'] . '/' . $c['DELETED_PATH_EFF'] . '/' . $source;
     return null;
 }
 
@@ -335,7 +336,7 @@ function deleted_tree($name) {
     $count = 0; $complete = true;
     $deadline = microtime(true) + TREE_SECONDS;
     $names = array_values(array_diff(scandir($del) ?: [], ['.', '..']));
-    $runs = array_values(array_filter($names, fn($n) => preg_match('/^\d{4}-\d{2}-\d{2}_\d{6}$/', $n) && is_dir("$del/$n") && !is_link("$del/$n")));
+    $runs = array_values(array_filter($names, fn($n) => preg_match('/^\d{4}-\d{2}-\d{2}_\d{6}$/D', $n) && is_dir("$del/$n") && !is_link("$del/$n")));
     rsort($runs);
     foreach ($runs as $r) {
         $node = ['name' => $r, 'path' => $r, 'dir' => true, 'run' => true, 'mtime' => @lstat("$del/$r")['mtime'] ?? 0];
@@ -401,7 +402,7 @@ if ($action === 'save-job') {
 
     if (!in_array($c['ENABLED'], ['yes', 'no'], true)) fail('Invalid enabled value');
     if (!in_array($c['SRC_POOL'], pools(), true)) fail('Choose a source pool');
-    if (!preg_match('/^' . NAME_PART . '$/', $c['SRC_SHARE'])) fail('Choose a share');
+    if (!preg_match('/^' . NAME_PART . '$/D', $c['SRC_SHARE'])) fail('Choose a share');
     if (!is_dir('/mnt/' . $c['SRC_POOL'] . '/' . $c['SRC_SHARE']) && is_mounted($c['SRC_POOL']))
         fail('/mnt/' . $c['SRC_POOL'] . '/' . $c['SRC_SHARE'] . ' does not exist');
     if (!preg_match(RE_DEV, $c['DEST_DISK']) || in_array($c['DEST_DISK'], RESERVED, true)) fail('Choose a destination disk or pool');
@@ -418,8 +419,8 @@ if ($action === 'save-job') {
     if (strpos("$dest/", "$del/") === 0) fail("The backup folder can't be inside the deleted-files folder");
     if (!preg_match(RE_RUNS, $c['SCHEDULE'])) fail('Invalid run time: use the time pickers or a 5-field cron expression');
     if (!preg_match(RE_CRON, $c['REMIND_SCHEDULE'])) fail('Invalid reminder schedule');
-    if (!preg_match('/^\d{1,4}$/', $c['RETENTION_DAYS'])) fail('Auto-delete days must be a whole number (0 = never)');
-    if (!preg_match('/^\d{1,7}$/', $c['MAX_CHANGES'])) fail('Change limit must be a whole number (0 = no limit)');
+    if (!preg_match('/^\d{1,4}$/D', $c['RETENTION_DAYS'])) fail('Auto-delete days must be a whole number (0 = never)');
+    if (!preg_match('/^\d{1,7}$/D', $c['MAX_CHANGES'])) fail('Change limit must be a whole number (0 = no limit)');
     if (!in_array($c['JOB_NOTIFY'], ['default', 'none', 'errors', 'all'], true)) fail('Invalid notification setting');
     if (!in_array($c['LINK_MODE'], LINK_MODES, true)) fail('Invalid link setting');
     if ($c['LINK_MODE'] === 'none') {
@@ -520,7 +521,7 @@ if ($action === 'discard') {
     $paths = array_values(array_unique(array_map(fn($p) => rtrim((string)$p, '/'), $paths)));
     foreach ($paths as $p) {   // RUN or RUN/path; the script checks the same again
         $run = explode('/', $p, 2)[0];
-        if (!preg_match('/^\d{4}-\d{2}-\d{2}_\d{6}$/', $run)) fail("Only items inside run folders can be deleted here: $p");
+        if (!preg_match('/^\d{4}-\d{2}-\d{2}_\d{6}$/D', $run)) fail("Only items inside run folders can be deleted here: $p");
         if (!valid_restore_path($p)) fail("Invalid path: $p");
         if (!file_exists("$del/$p") && !is_link("$del/$p")) fail("Not found: $p");
     }
