@@ -4,7 +4,7 @@
 set -euo pipefail
 
 NAME="pool-backup"
-VERSION="2026.12.01.1"
+VERSION="2026.12.01.2"
 PKG="${NAME}-${VERSION}-noarch.txz"
 SRC="source/${NAME}"
 PLG="${NAME}.plg"
