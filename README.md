@@ -30,11 +30,12 @@ The up and down arrows next to a job's name change the order jobs are listed in 
 | Back up to | (none) | A mounted array disk or another pool. |
 | Backup folder | `backups/<share>` | Relative to the destination: `/mnt/<disk>/backups/<share>`. |
 | Deleted-files folder | `<backup folder>-deleted` | Where deleted and overwritten files are moved, one dated folder per run. |
-| Run | Daily 03:00 | Disabled, daily, weekly or a cron expression. |
+| Run | Daily 03:00 | Disabled, or one or more times: daily, weekly or a cron expression each. **Add another time** adds a row. A time that comes round while the previous run is still going is skipped (and logged). |
 | Also run | Only on its own schedule | Link the job to another job: run it after that job finishes, after it succeeds (in sequence), or at the same time (in parallel). See [Linked jobs](#linked-jobs). |
 | Change limit | 200 | A run that would delete or replace more files than this stops and notifies you. 0 = no limit. |
 | Auto-delete after | 0 (never) | Run folders older than this many days are removed after each run. |
 | Reminder | Monthly, day 1, 09:00 | Notifies you while the deleted-files folder has anything in it. |
+| Notifications | Use the global setting | This job's own choice of errors only, errors and completed runs, or none. Covers its runs, restores and reminders. |
 
 ## Linked jobs
 
@@ -111,7 +112,7 @@ Unraid notifications, so they go wherever Settings → Notifications sends them:
 
 | Setting | Default | |
 |---|---|---|
-| Backup results | Errors only | Errors only, errors and completed runs, or none. Errors are sent as alerts. |
+| Backup results | Errors only | Errors only, errors and completed runs, or none. Errors are sent as alerts. Jobs set to their own **Notifications** ignore this. |
 | Reminder importance | Alert | Pick the level your notification agents (email, Discord and so on) are set to forward. |
 
 ## Command line

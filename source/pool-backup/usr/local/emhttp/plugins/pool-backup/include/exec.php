@@ -34,7 +34,8 @@ const GLOBAL_DEFAULTS = ['NOTIFY' => 'errors', 'REMIND_LEVEL' => 'alert', 'JOB_O
 const JOB_DEFAULTS = [
     'ENABLED' => 'yes', 'SRC_POOL' => '', 'SRC_SHARE' => '', 'DEST_DISK' => '', 'DEST_PATH' => '', 'DELETED_PATH' => '',
     'SCHEDULE' => 'disabled', 'RETENTION_DAYS' => '0', 'REMIND_SCHEDULE' => 'disabled', 'MAX_CHANGES' => '200',
-    'LINK_MODE' => 'none', 'LINK_JOB' => '',   // also run with (parallel) or after (sequence) another job
+    'LINK_MODE' => 'none', 'LINK_JOB' => '',
+    'JOB_NOTIFY' => 'default',   // default = the global NOTIFY setting; none | errors | all override it for this job   // also run with (parallel) or after (sequence) another job
 ];
 const LINK_MODES = ['none', 'after', 'after-ok', 'with'];
 const STATE_DEFAULTS = ['LAST_RUN' => '', 'LAST_RESULT' => '', 'LAST_SUMMARY' => '', 'LAST_OK' => ''];
@@ -43,6 +44,8 @@ const NAME_PART = '[A-Za-z0-9][A-Za-z0-9._ ()+,@-]*';   // same as the script's 
 const RE_JOB  = '/^[a-z0-9][a-z0-9_-]{0,39}$/';
 const RE_DEV  = '/^[A-Za-z0-9_-]+$/';
 const RE_CRON = '/^(disabled|[0-9*\/,-]+(\s+[0-9*\/,-]+){4})$/';
+const RE_RUNS = '/^(disabled|[0-9*\/,-]+(\s+[0-9*\/,-]+){4}(\s*;\s*[0-9*\/,-]+(\s+[0-9*\/,-]+){4})*)$/';   // run times, same as valid_runs
+const MAX_RUNS = 24;
 
 function fail($msg, $code = 400) { http_response_code($code); echo json_encode(['error' => $msg]); exit; }
 
@@ -389,7 +392,11 @@ if ($action === 'save-job') {
     foreach (JOB_DEFAULTS as $k => $_) if (isset($_POST[$k])) $c[$k] = trim($_POST[$k]);
     $c['DEST_PATH'] = clean_rel($c['DEST_PATH']);
     $c['DELETED_PATH'] = clean_rel($c['DELETED_PATH']);
-    $c['SCHEDULE'] = preg_replace('/\s+/', ' ', $c['SCHEDULE']);
+    // Run times: "cron;cron;...", tidied and without duplicates; none left = disabled.
+    $runs = array_values(array_unique(array_filter(array_map(fn($t) => trim(preg_replace('/\s+/', ' ', $t)),
+                                                              explode(';', $c['SCHEDULE'])), fn($t) => $t !== '' && $t !== 'disabled')));
+    if (count($runs) > MAX_RUNS) fail('At most ' . MAX_RUNS . ' run times');
+    $c['SCHEDULE'] = $runs ? implode(';', $runs) : 'disabled';
     $c['REMIND_SCHEDULE'] = preg_replace('/\s+/', ' ', $c['REMIND_SCHEDULE']);
 
     if (!in_array($c['ENABLED'], ['yes', 'no'], true)) fail('Invalid enabled value');
@@ -409,10 +416,11 @@ if ($action === 'save-job') {
     }
     if (strpos("$del/", "$dest/") === 0) fail("The deleted-files folder can't be inside the backup folder");
     if (strpos("$dest/", "$del/") === 0) fail("The backup folder can't be inside the deleted-files folder");
-    if (!preg_match(RE_CRON, $c['SCHEDULE'])) fail('Invalid schedule');
+    if (!preg_match(RE_RUNS, $c['SCHEDULE'])) fail('Invalid run time: use the time pickers or a 5-field cron expression');
     if (!preg_match(RE_CRON, $c['REMIND_SCHEDULE'])) fail('Invalid reminder schedule');
     if (!preg_match('/^\d{1,4}$/', $c['RETENTION_DAYS'])) fail('Auto-delete days must be a whole number (0 = never)');
     if (!preg_match('/^\d{1,7}$/', $c['MAX_CHANGES'])) fail('Change limit must be a whole number (0 = no limit)');
+    if (!in_array($c['JOB_NOTIFY'], ['default', 'none', 'errors', 'all'], true)) fail('Invalid notification setting');
     if (!in_array($c['LINK_MODE'], LINK_MODES, true)) fail('Invalid link setting');
     if ($c['LINK_MODE'] === 'none') {
         $c['LINK_JOB'] = '';

@@ -71,7 +71,9 @@ names). Pools come from `/boot/config/pools/*.cfg`; destinations are whatever is
 `KEY="value"`, one per line. Both the script (`parse_conf`) and PHP (`read_conf`) **parse** it with the same
 regex, accepting only known keys. Never `source`/`.` it, and never `eval` it. Values must not contain `"` or
 newlines (both writers reject them). Don't switch PHP to `parse_ini_file`. Name validation (`NAME_PART`,
-job names, pool/disk names, cron) must stay identical in the script and in PHP.
+job names, pool/disk names, cron, and run times: `valid_runs` and `RE_RUNS`) must stay identical in the script and
+in PHP. `SCHEDULE` holds one or more cron expressions separated by `;` (or `disabled`); `apply-schedule` writes
+one cron line per time.
 
 ### webGUI / PHP
 - Any request that changes something must be a POST carrying `csrf_token` (`$var['csrf_token']`, injected into

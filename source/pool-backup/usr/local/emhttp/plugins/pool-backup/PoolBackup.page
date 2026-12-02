@@ -80,6 +80,13 @@ $pbCsrf = $var['csrf_token'] ?? '';
 #pool-backup .pb-sched { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 #pool-backup .pb-sched select, #pool-backup .pb-sched input { width: auto; margin: 0; }
 #pool-backup .pb-sched .pb-mode { min-width: 9em; }
+#pool-backup #pb-runs { display: flex; flex-direction: column; gap: 6px; align-self: flex-start; }
+#pool-backup .pb-run-row { display: flex; align-items: center; gap: 8px; }
+#pool-backup .pb-run-del { display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box; width: 22px; height: 22px;
+                           min-width: 0; margin: 0; padding: 0; letter-spacing: 0; font-size: 14px; line-height: 1; cursor: pointer;
+                           background: none; color: inherit; border: 1px solid rgba(128,128,128,0.4); border-radius: 3px; box-shadow: none; }
+#pool-backup .pb-run-del:hover { background: rgba(128,128,128,0.18); }
+#pool-backup .pb-link { cursor: pointer; align-self: flex-start; margin-top: 6px; display: inline-block; }
 #pool-backup .pb-sched .pb-time { border: 0; border-bottom: 1px solid currentColor; border-radius: 0; background: transparent;
                                   color: inherit; font: inherit; padding: 5px; box-sizing: border-box; }
 #pool-backup .pb-out-head { margin-top: 0.8em; }
@@ -146,7 +153,9 @@ $pbCsrf = $var['csrf_token'] ?? '';
   <span class="pb-help" id="pb-dest-full"></span></dd></dl>
 <dl><dt>Deleted-files folder:</dt><dd><input type="text" name="DELETED_PATH" class="pb-wide">
   <span class="pb-help" id="pb-del-full"></span></dd></dl>
-<dl><dt>Run:</dt><dd><span class="pb-sched" data-field="SCHEDULE" data-modes="disabled daily weekly custom"></span></dd></dl>
+<dl><dt>Run:</dt><dd><div id="pb-runs"></div><input type="hidden" name="SCHEDULE">
+  <a id="pb-run-add" class="pb-link"><i class="fa fa-plus"></i> Add another time</a>
+  <span class="pb-help" id="pb-run-help"></span></dd></dl>
 <dl><dt>Also run:</dt><dd><select name="LINK_MODE">
   <option value="none">Only on this job's own schedule</option>
   <option value="after">After another job finishes (in sequence)</option>
@@ -158,6 +167,12 @@ $pbCsrf = $var['csrf_token'] ?? '';
   <span class="pb-help">a run that would delete or replace more files than this stops and notifies you; 0 = no limit</span></dd></dl>
 <dl><dt>Auto-delete after:</dt><dd><span class="pb-unit"><input type="number" name="RETENTION_DAYS" min="0" max="9999" style="width:7em"> days</span>
   <span class="pb-help">deleted-files runs older than this are removed; 0 = keep until you empty them</span></dd></dl>
+<dl><dt>Notifications:</dt><dd><select name="JOB_NOTIFY">
+  <option value="default">Use the global setting</option>
+  <option value="errors">Errors only</option>
+  <option value="all">Errors and completed runs</option>
+  <option value="none">None</option></select>
+  <span class="pb-help">what this job's runs, restores and reminders notify you about; the global setting is under Notifications below</span></dd></dl>
 <dl><dt>Reminder:</dt><dd><span class="pb-sched" data-field="REMIND_SCHEDULE" data-modes="disabled weekly monthly custom"></span>
   <span class="pb-help">notify me while the deleted-files folder has anything in it</span></dd></dl>
 <dl><dt>&nbsp;</dt><dd><div class="pb-buttons"><input type="button" id="pb-save" value="Save job"><input type="button" id="pb-cancel" value="Cancel">
@@ -229,7 +244,8 @@ $pbCsrf = $var['csrf_token'] ?? '';
 <form id="pb-global" onsubmit="return false">
 <div class="pb-section">Notifications</div>
 <dl><dt>Backup results:</dt><dd><select name="NOTIFY">
-  <option value="errors">Errors only</option><option value="all">Errors and completed runs</option><option value="none">None</option></select></dd></dl>
+  <option value="errors">Errors only</option><option value="all">Errors and completed runs</option><option value="none">None</option></select>
+  <span class="pb-help">for jobs set to "Use the global setting"; a job can choose its own under Edit</span></dd></dl>
 <dl><dt>Reminder importance:</dt><dd><select name="REMIND_LEVEL">
   <option value="alert">Alert</option><option value="warning">Warning</option><option value="normal">Notice</option></select>
   <span class="pb-help">Settings &rarr; Notifications decides which importance levels reach email or agents such as Discord</span></dd></dl>
@@ -255,22 +271,53 @@ $pbCsrf = $var['csrf_token'] ?? '';
   /* ---------- schedule widgets (one per .pb-sched element) ---------- */
   var DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
   var MODE_LABEL = {disabled: 'Disabled', daily: 'Daily', weekly: 'Weekly', monthly: 'Monthly', custom: 'Custom (cron)'};
-  $ed.find('.pb-sched').each(function() {
-    var $w = $(this), modes = $w.data('modes').split(' '), h = '<select class="pb-mode">';
+  $ed.find('.pb-sched').each(function() { buildSched($(this)); });
+  function buildSched($w) {
+    var modes = $w.data('modes').split(' '), h = '<select class="pb-mode">';
     modes.forEach(function(m) { h += '<option value="' + m + '">' + MODE_LABEL[m] + '</option>'; });
     h += '</select><select class="pb-wday">';
     DAYS.forEach(function(d, i) { h += '<option value="' + i + '">' + d + '</option>'; });
     h += '</select><select class="pb-mday">';
     for (var i = 1; i <= 28; i++) h += '<option value="' + i + '">day ' + i + '</option>';
     h += '</select><input type="time" class="pb-time"><input type="text" class="pb-cron" placeholder="m h dom mon dow" style="width:12em">' +
-         '<input type="hidden" name="' + $w.data('field') + '">';
+         ($w.data('field') ? '<input type="hidden" name="' + $w.data('field') + '">' : '');
     $w.html(h);
     $w.find('.pb-mode').on('change', function() {
       if ($(this).val() === 'custom' && !$w.find('.pb-cron').val()) $w.find('.pb-cron').val(schedGet($w, true));
       if (!$w.find('.pb-time').val()) $w.find('.pb-time').val('03:00');
       schedShow($w);
     });
-  });
+  }
+
+  /* ---------- run times: one row per time; the first row can be Disabled (then the others are hidden) ---------- */
+  function runRow(s, first) {
+    var $r = $('<div class="pb-run-row"><span class="pb-sched" data-modes="' + (first ? 'disabled ' : '') + 'daily weekly custom"></span>' +
+      (first ? '' : '<button type="button" class="pb-run-del" title="Remove this time">&times;</button>') + '</div>');
+    $('#pb-runs').append($r);
+    var $w = $r.find('.pb-sched'); buildSched($w); schedSet($w, s);
+    return $r;
+  }
+  function setRuns(sched) {
+    $('#pb-runs').empty();
+    var list = !sched || sched === 'disabled' ? ['disabled'] : sched.split(';').map(function(t) { return t.trim(); });
+    list.forEach(function(t, i) { runRow(t, i === 0); });
+    runsShow();
+  }
+  function runsShow() {
+    var $rows = $('#pb-runs .pb-run-row'), off = $rows.first().find('.pb-mode').val() === 'disabled';
+    $rows.slice(1).toggle(!off);
+    $('#pb-run-add').toggle(!off);
+    $('#pb-run-help').text(!off && $rows.length > 1 ? 'a time that comes round while the previous run is still going is skipped' : '');
+  }
+  function getRuns() {   // "cron;cron;..." without duplicates, or disabled
+    var $rows = $('#pb-runs .pb-run-row'), seen = {}, out = [];
+    if ($rows.first().find('.pb-mode').val() === 'disabled') return 'disabled';
+    $rows.each(function() { var t = schedGet($(this).find('.pb-sched')); if (t && t !== 'disabled' && !seen[t]) { seen[t] = 1; out.push(t); } });
+    return out.length ? out.join(';') : 'disabled';
+  }
+  $('#pb-runs').on('change', '.pb-mode', runsShow);
+  $('#pb-runs').on('click', '.pb-run-del', function() { $(this).closest('.pb-run-row').remove(); runsShow(); });
+  $('#pb-run-add').on('click', function() { runRow('0 15 * * *', false); runsShow(); });
   function schedShow($w) {
     var m = $w.find('.pb-mode').val();
     $w.find('.pb-time').toggle(m === 'daily' || m === 'weekly' || m === 'monthly');
@@ -298,6 +345,12 @@ $pbCsrf = $var['csrf_token'] ?? '';
     if (m === 'monthly') return hm + ' ' + $w.find('.pb-mday').val() + ' * *';
     if (m === 'custom' && !ignoreCustom) return $w.find('.pb-cron').val().trim();
     return m === 'custom' ? hm + ' * * *' : 'disabled';
+  }
+  function runsText(s) {   // several run times, daily ones grouped: "daily 03:00, 15:00; Sundays 12:00"
+    if (!s || s === 'disabled') return 'off';
+    var daily = [], other = [];
+    s.split(';').forEach(function(t) { var x = schedText(t.trim()); if (/^daily /.test(x)) daily.push(x.slice(6)); else other.push(x); });
+    return (daily.length ? ['daily ' + daily.join(', ')] : []).concat(other).join('; ');
   }
   function schedText(s) {
     if (!s || s === 'disabled') return 'off';
@@ -358,6 +411,7 @@ $pbCsrf = $var['csrf_token'] ?? '';
     }
     return h;
   }
+  var NOTIFY_TEXT = {errors: 'errors only', all: 'errors and completed runs', none: 'none'};
   var LINK_TEXT = {after: 'after %s finishes', 'after-ok': 'after %s succeeds', 'with': 'together with %s'};
   function followersOf(name) {   // jobs linked to this one: they start when it runs
     return state.jobs.filter(function(o) { return o.config.LINK_MODE !== 'none' && o.config.LINK_JOB === name; });
@@ -365,7 +419,7 @@ $pbCsrf = $var['csrf_token'] ?? '';
   function linkCell(j) {
     // Own schedule first; a linked job without one runs "only" through the link.
     var c = j.config, f = followersOf(j.name), own = c.SCHEDULE && c.SCHEDULE !== 'disabled';
-    var h = own || c.LINK_MODE === 'none' ? esc(schedText(c.SCHEDULE)) : '';
+    var h = own || c.LINK_MODE === 'none' ? esc(runsText(c.SCHEDULE)) : '';
     if (c.LINK_MODE !== 'none') {
       var gone = !job(c.LINK_JOB);
       h += '<div class="' + (gone ? 'pb-warn' : '') + '"><i class="fa fa-link"></i> ' + (own ? 'also ' : 'only ') +
@@ -420,7 +474,8 @@ $pbCsrf = $var['csrf_token'] ?? '';
         '<div class="pb-cell"><div class="pb-label">Backs up</div>' +
           '<div class="pb-path">' + esc(j.paths.src) + '</div><div class="pb-path">&rarr; ' + esc(j.paths.dst) + '</div></div>' +
         '<div class="pb-cell"><div class="pb-label">Schedule</div>' + linkCell(j) +
-          (+c.MAX_CHANGES ? '<div class="pb-sub">stops above ' + esc(c.MAX_CHANGES) + ' changes</div>' : '<div class="pb-sub">no change limit</div>') + '</div>' +
+          (+c.MAX_CHANGES ? '<div class="pb-sub">stops above ' + esc(c.MAX_CHANGES) + ' changes</div>' : '<div class="pb-sub">no change limit</div>') +
+          (c.JOB_NOTIFY && c.JOB_NOTIFY !== 'default' ? '<div class="pb-sub"><i class="fa fa-bell-o"></i> notifications: ' + esc(NOTIFY_TEXT[c.JOB_NOTIFY]) + '</div>' : '') + '</div>' +
         '<div class="pb-cell"><div class="pb-label">Last run</div>' + lastRun(j) + '</div>' +
         '<div class="pb-cell"><div class="pb-label">Deleted files</div>' + deletedCell(j) +
           '<div class="pb-sub pb-path">' + esc(j.paths.del) + '</div>' +
@@ -514,7 +569,7 @@ $pbCsrf = $var['csrf_token'] ?? '';
   }
   function openEditor(j) {
     var c = j ? j.config : {ENABLED: 'yes', SRC_POOL: '', SRC_SHARE: '', DEST_DISK: '', DEST_PATH: '', DELETED_PATH: '',
-      SCHEDULE: '0 3 * * *', MAX_CHANGES: '200', RETENTION_DAYS: '0', REMIND_SCHEDULE: '0 9 1 * *', LINK_MODE: 'none', LINK_JOB: ''};
+      SCHEDULE: '0 3 * * *', MAX_CHANGES: '200', RETENTION_DAYS: '0', REMIND_SCHEDULE: '0 9 1 * *', LINK_MODE: 'none', LINK_JOB: '', JOB_NOTIFY: 'default'};
     $('#pb-editor-title').text(j ? 'Edit job: ' + j.name : 'Add job');
     $ed.find('[name=NEW]').val(j ? '' : '1');
     $ed.find('[name=JOB]').val(j ? j.name : '').prop('readonly', !!j);
@@ -522,11 +577,14 @@ $pbCsrf = $var['csrf_token'] ?? '';
     fillSelect($ed.find('[name=SRC_POOL]'), state.pools, c.SRC_POOL, '- choose -');
     fillSelect($ed.find('[name=DEST_DISK]'), state.dests, c.DEST_DISK, '- choose -');
     ['DEST_PATH', 'DELETED_PATH', 'MAX_CHANGES', 'RETENTION_DAYS'].forEach(function(k) { $ed.find('[name=' + k + ']').val(c[k]); });
-    schedSet($ed.find('[data-field=SCHEDULE]'), c.SCHEDULE);
+    setRuns(c.SCHEDULE);
     schedSet($ed.find('[data-field=REMIND_SCHEDULE]'), c.REMIND_SCHEDULE);
     fillSelect($ed.find('[name=LINK_JOB]'), state.jobs.map(function(o) { return o.name; }).filter(function(n) { return !j || n !== j.name; }),
                c.LINK_JOB, '- choose a job -');
     $ed.find('[name=LINK_MODE]').val(c.LINK_MODE || 'none'); linkHint();
+    // Name the global setting in the default option, so it's clear what "global" means right now.
+    $ed.find('[name=JOB_NOTIFY] option[value=default]').text('Use the global setting (' + NOTIFY_TEXT[state.global.NOTIFY] + ')');
+    $ed.find('[name=JOB_NOTIFY]').val(c.JOB_NOTIFY || 'default');
     if (c.SRC_POOL) loadShares(c.SRC_POOL, c.SRC_SHARE); else $ed.find('[name=SRC_SHARE]').html('<option value="">choose a pool first</option>');
     $('#pb-saved').text('');
     modalClose(); $ed.show(); pathHints();
@@ -550,6 +608,7 @@ $pbCsrf = $var['csrf_token'] ?? '';
   $('#pb-cancel').on('click', function() { $ed.hide(); });
   $('#pb-save').on('click', function() {
     $ed.find('.pb-sched').each(function() { $(this).find('input[type=hidden]').val(schedGet($(this))); });
+    $ed.find('[name=SCHEDULE]').val(getRuns());
     var data = {};
     $.each($ed.serializeArray(), function(_, o) { data[o.name] = o.value; });
     var $b = $(this).prop('disabled', true);

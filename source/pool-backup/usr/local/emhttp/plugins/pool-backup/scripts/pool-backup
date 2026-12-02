@@ -45,7 +45,7 @@ SHOW_CHANGES=50                 # dry-run lists this many changed files
 
 # Every setting a config file may hold. Only these names are read; the files are parsed, never sourced.
 GLOBAL_KEYS="NOTIFY REMIND_LEVEL JOB_ORDER"
-JOB_KEYS="ENABLED SRC_POOL SRC_SHARE DEST_DISK DEST_PATH DELETED_PATH SCHEDULE RETENTION_DAYS REMIND_SCHEDULE MAX_CHANGES LINK_MODE LINK_JOB"
+JOB_KEYS="ENABLED SRC_POOL SRC_SHARE DEST_DISK DEST_PATH DELETED_PATH SCHEDULE RETENTION_DAYS REMIND_SCHEDULE MAX_CHANGES LINK_MODE LINK_JOB JOB_NOTIFY"
 STATE_KEYS="LAST_RUN LAST_RESULT LAST_SUMMARY LAST_OK"
 
 # Generic defaults only - nothing site-specific.
@@ -53,6 +53,7 @@ global_defaults() { NOTIFY=errors REMIND_LEVEL=alert JOB_ORDER=""; }   # JOB_ORD
 job_defaults() {
   ENABLED=yes SRC_POOL="" SRC_SHARE="" DEST_DISK="" DEST_PATH="" DELETED_PATH=""
   SCHEDULE=disabled RETENTION_DAYS=0 REMIND_SCHEDULE=disabled MAX_CHANGES=200
+  JOB_NOTIFY=default           # default (the global NOTIFY) | none | errors | all
   LINK_MODE=none LINK_JOB=""   # none | after (in sequence) | after-ok (in sequence, only if it succeeded) | with (in parallel)
 }
 state_defaults() { LAST_RUN="" LAST_RESULT="" LAST_SUMMARY="" LAST_OK=""; }
@@ -122,6 +123,9 @@ valid_share() { [[ $1 =~ ^${NAME_PART}$ ]]; }
 valid_rel()   { [[ $1 =~ ^${NAME_PART}(/${NAME_PART})*$ ]]; }   # no leading /, no . or .. parts
 valid_cron()  { [[ $1 =~ ^[0-9*/,-]+([[:space:]]+[0-9*/,-]+){4}$ ]]; }
 valid_sched() { [ "$1" = disabled ] || valid_cron "$1"; }
+CRON_RE='[0-9*/,-]+([[:space:]]+[0-9*/,-]+){4}'
+valid_runs()  { [ "$1" = disabled ] || [[ $1 =~ ^${CRON_RE}([[:space:]]*\;[[:space:]]*${CRON_RE})*$ ]]; }   # run times: cron;cron;...
+run_times()   { [ "$1" = disabled ] || tr ';' '\n' <<<"$1" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//'; }   # one per line
 
 job_problem() {  # prints what is wrong with the loaded job, or nothing
   valid_dev "$SRC_POOL"     || { echo "invalid source pool '$SRC_POOL'"; return 0; }
@@ -138,11 +142,12 @@ job_problem() {  # prints what is wrong with the loaded job, or nothing
   done
   case "$DELETED_PATH/" in "$DEST_PATH/"*) echo "the deleted-files folder can't be inside the backup folder"; return 0 ;; esac
   case "$DEST_PATH/" in "$DELETED_PATH/"*) echo "the backup folder can't be inside the deleted-files folder"; return 0 ;; esac
-  valid_sched "$SCHEDULE"        || { echo "invalid schedule '$SCHEDULE'"; return 0; }
+  valid_runs "$SCHEDULE"         || { echo "invalid schedule '$SCHEDULE'"; return 0; }
   valid_sched "$REMIND_SCHEDULE" || { echo "invalid reminder schedule '$REMIND_SCHEDULE'"; return 0; }
   [[ $RETENTION_DAYS =~ ^[0-9]{1,4}$ ]] || { echo "invalid retention '$RETENTION_DAYS'"; return 0; }
   [[ $MAX_CHANGES =~ ^[0-9]{1,7}$ ]]    || { echo "invalid change limit '$MAX_CHANGES'"; return 0; }
   [[ $ENABLED =~ ^(yes|no)$ ]]          || { echo "invalid enabled value '$ENABLED'"; return 0; }
+  [[ $JOB_NOTIFY =~ ^(default|none|errors|all)$ ]] || { echo "invalid notification setting '$JOB_NOTIFY'"; return 0; }
   [[ $LINK_MODE =~ ^(none|after|after-ok|with)$ ]] || { echo "invalid link mode '$LINK_MODE'"; return 0; }
   if [ "$LINK_MODE" != none ]; then
     valid_job_name "$LINK_JOB" || { echo "invalid linked job '$LINK_JOB'"; return 0; }
@@ -222,6 +227,8 @@ load_job() {
   [ -f "$JOB_DIR/$JOB.cfg" ] || die "no such job: $JOB"
   global_defaults; parse_conf "$GLOBAL_CONF" "$GLOBAL_KEYS"
   job_defaults;    parse_conf "$JOB_DIR/$JOB.cfg" "$JOB_KEYS"
+  # A job's own notification setting replaces the global one for everything this job sends (runs, restores, reminders).
+  if [[ $JOB_NOTIFY =~ ^(none|errors|all)$ ]]; then NOTIFY=$JOB_NOTIFY; fi
   [ -n "$DEST_PATH" ]    || DEST_PATH="backups/$SRC_SHARE"
   [ -n "$DELETED_PATH" ] || DELETED_PATH="$DEST_PATH-deleted"
   SRC=/mnt/$SRC_POOL/$SRC_SHARE
@@ -253,7 +260,8 @@ save_state() {  # result summary
 take_lock() {
   mkdir -p "$RUN_DIR"
   exec 9>"$RUN_DIR/$JOB.lock"
-  flock -n 9 || die "job $JOB is already running"
+  # Logged: with several run times, a run still going when the next time comes makes that one skip.
+  flock -n 9 || { logq "not started: $JOB is already running"; die "job $JOB is already running"; }
 }
 
 is_mounted() { mountpoint -q "/mnt/$1" 2>/dev/null; }
@@ -418,7 +426,8 @@ cmd_status() {
   echo "  deleted:  $DEL_ROOT  (${#RUNS[@]} runs, $(human "$DEL_SIZE")${RUNS[0]:+, ${RUNS[0]} to ${RUNS[-1]}})"
   local u; u=$(untracked_note); if [ -n "$u" ]; then echo "  WARNING:  $u"; fi
   local keep="after $RETENTION_DAYS days"; [ "$RETENTION_DAYS" != 0 ] || keep="never"
-  echo "  schedule: $SCHEDULE   reminder: $REMIND_SCHEDULE   auto-delete: $keep   change limit: $MAX_CHANGES"
+  echo "  schedule: ${SCHEDULE//;/; }   reminder: $REMIND_SCHEDULE   auto-delete: $keep   change limit: $MAX_CHANGES"
+  echo "  notify:   $NOTIFY$([ "$JOB_NOTIFY" = default ] && echo " (global setting)" || echo " (this job's own setting)")"
   echo "  linked:   runs $(link_text)"
   if [ "$LINK_MODE" != none ] && [ ! -f "$JOB_DIR/$LINK_JOB.cfg" ]; then echo "  WARNING:  linked job $LINK_JOB does not exist"; fi
   local f; f=$( { followers start; followers ok; followers failed; } | cut -d' ' -f1 | sort -u | tr '\n' ' ')
@@ -641,7 +650,10 @@ cmd_apply_schedule() {
   for j in $(job_names); do
     lines+=$( ( load_job "$j" || exit 0
       if [ "$ENABLED" != yes ] || [ -n "$(job_problem)" ]; then exit 0; fi
-      if [ "$SCHEDULE" != disabled ]; then printf '%s %s run %s >/dev/null 2>&1\n' "$SCHEDULE" "$SELF" "$j"; fi
+      local t   # one cron line per run time
+      while IFS= read -r t; do
+        if [ -n "$t" ]; then printf '%s %s run %s >/dev/null 2>&1\n' "$t" "$SELF" "$j"; fi
+      done < <(run_times "$SCHEDULE")
       if [ "$REMIND_SCHEDULE" != disabled ]; then printf '%s %s remind %s >/dev/null 2>&1\n' "$REMIND_SCHEDULE" "$SELF" "$j"; fi
     ) 2>/dev/null || true )
     lines+=$'\n'
