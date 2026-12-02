@@ -76,7 +76,11 @@ die() { echo "$*" >&2; exit 1; }
 
 send_notify() {  # importance subject description
   local n=/usr/local/emhttp/webGui/scripts/notify
-  if [ -x "$n" ]; then "$n" -e "Pool Backup" -i "$1" -s "$2" -d "$3" >/dev/null 2>&1 || true; fi
+  # Detached and capped: delivery (email, agents) can be slow or hang, and must not hold up the job or keep its
+  # lock (9>&-), or the job would show as running and refuse Run with Force until the mail server gave up.
+  if [ -x "$n" ]; then
+    setsid timeout 300 "$n" -e "Pool Backup" -i "$1" -s "$2" -d "$3" >/dev/null 2>&1 < /dev/null 9>&- &
+  fi
 }
 notify() {  # normal|alert subject description - filtered by NOTIFY
   case $NOTIFY in none) return 0 ;; errors) [ "$1" = alert ] || return 0 ;; esac
