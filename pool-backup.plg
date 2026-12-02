@@ -3,7 +3,7 @@
 <!DOCTYPE PLUGIN [
 <!ENTITY name      "pool-backup">
 <!ENTITY author    "Maxwell Luong">
-<!ENTITY version   "2026.12.01.2">
+<!ENTITY version   "2026.12.01.3">
 <!ENTITY pluginURL "https://raw.githubusercontent.com/maxandcheeses/unraid-pool-backup/main/pool-backup.plg">
 <!-- The .txz is attached as a GitHub Release asset (tag vVERSION), not committed to main. -->
 <!ENTITY pkgURL    "https://github.com/maxandcheeses/unraid-pool-backup/releases/download/v&version;/&name;-&version;-noarch.txz">
@@ -14,6 +14,21 @@
 
   <CHANGES>
 ###&version;
+- Back up to a user share that uses only the array: choose User share
+  (array only) under Back up to. The backup folder's first folder is the
+  share, so a large backup can span several array disks. The share must
+  exist with Primary storage: Array and no secondary storage, and the
+  deleted-files folder must be in the same share. A run stops if the
+  share starts using a pool, a pool has a folder with the share's name,
+  or any array disk is not mounted. Restore still works while a disk is
+  missing.
+- The Back up to list is grouped into user share, array disks and pools.
+- New job setting, Deleted and overwritten files: Delete immediately
+  keeps nothing in the deleted-files folder, for a plain mirror. The
+  change limit and the other safety checks still apply. Runs kept before
+  the switch stay until emptied or auto-deleted.
+
+###2026.12.01.2
 - Clicking a Pool Backup notification in the web UI opens the plugin's
   page, and notification emails and agents include the link.
 - The page now rejects setting values that end in a line break, as the
