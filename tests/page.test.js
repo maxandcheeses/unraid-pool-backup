@@ -6,6 +6,14 @@ const m = page.match(/^<script>\n([\s\S]*?)^<\/script>/m);
 assert(m, 'no <script> block in PoolBackup.page');
 const js = m[1].replace(/<\?=[\s\S]*?\?>/g, '""');   // PHP echoes, e.g. the CSRF token
 new vm.Script(js, {filename: 'PoolBackup.page'});    // throws on a syntax error
+// The style guide's helpers the page is built on (PoolBackupUI), shipped as a file next to it.
+const kit = path.join(__dirname, '../source/pool-backup/usr/local/emhttp/plugins/pool-backup/js/unraid-plugin.js');
+new vm.Script(fs.readFileSync(kit, 'utf8'), {filename: 'js/unraid-plugin.js'});
+assert(/window\.PoolBackupUI = function/.test(fs.readFileSync(kit, 'utf8')), 'js/unraid-plugin.js must define PoolBackupUI');
+// Every class the page and the kit use carries the page's prefix: none left over from the guide's placeholders
+// (comments aside, which say where the files come from).
+for (const f of [page, fs.readFileSync(kit, 'utf8'), fs.readFileSync(path.join(path.dirname(kit), '../css/unraid-plugin.css'), 'utf8')])
+  assert(!/\bmp-[a-z]|#my-plugin|MyPluginUI/.test(f.replace(/\/\*[\s\S]*?\*\//g, '')), 'a style guide placeholder (mp-, #my-plugin, MyPluginUI) was not renamed');
 
 // Pull single helpers out by name, so they can be tested without a browser or jQuery.
 function grab(name) {
@@ -44,4 +52,17 @@ eq('keepLeft', {deleted: {runs: 0, bytes: 0, untracked: {count: 0}}}, '');
 eq('keepLeft', {deleted: {runs: 3, bytes: 1536, untracked: {count: 0}}}, '3 runs (1.5 KB)');
 eq('keepLeft', {deleted: {runs: 1, bytes: 0, untracked: {count: 2}}}, '1 run (0 B) and 2 other items');
 eq('keepLeft', {deleted: {runs: 0, bytes: 0, untracked: {count: 1}}}, '1 other item');
+// Dry-run output: each "Title (N):" list folds to its first SHOW_CHANGES items, with one Show all button.
+{
+  const els = {}, $ = sel => (els[sel] = els[sel] || {v: null, shown: null, t: null,
+    val(x) { this.v = x; return this; }, data() { return this; }, show() { this.shown = true; return this; },
+    hide() { this.shown = false; return this; }, text(x) { this.t = x; return this; }});
+  const o = {$, outAll: null, SHOW_CHANGES: 2};
+  vm.runInNewContext('var SHOW_CHANGES = 2, outAll = null;' + grab('putOutput') + ';this.putOutput = putOutput;', Object.assign(o, {}));
+  o.putOutput(['Dry run', 'A run would:', '  back up: 3', '', 'New files to back up (3):', '  a', '  b', '  c', '', 'Kept (1):', '  k'].join('\n'), 'x');
+  assert.strictEqual($('#pb-output').t, ['Dry run', 'A run would:', '  back up: 3', '', 'New files to back up (3):', '  a', '  b', '  ... and 1 more', '', 'Kept (1):', '  k'].join('\n')); n++;
+  assert.strictEqual($('#pb-out-more').shown, true); assert.strictEqual($('#pb-out-all').v, 'Show all 4 items'); n++;
+  o.putOutput('run output\n  indented', 'y');
+  assert.strictEqual($('#pb-out-more').shown, false); assert.strictEqual($('#pb-output').t, 'run output\n  indented'); n++;
+}
 console.log('page JS: syntax ok, ' + n + ' helper checks passed');

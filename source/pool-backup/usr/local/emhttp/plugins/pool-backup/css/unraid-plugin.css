@@ -1,0 +1,201 @@
+/* The Unraid plugin style guide's stylesheet (css/unraid-plugin.css), renamed: #my-plugin -> #pool-backup,
+ * .mp- -> .pb-. Keep it as close to the guide's copy as possible: fix bugs in the guide too, and put rules that are
+ * only for Pool Backup in PoolBackup.page.
+ *
+ * Rules (docs/02-tokens.md): no theme colours of our own for text or backgrounds. Neutral greys are rgba(128,128,128,a),
+ * so the same rule works on the white, black, azure and gray themes. Accents come from the small palette below.
+ * Every dropdown gets 22px of right padding (Unraid draws the arrow over the text otherwise).
+ */
+
+/* ------------------------------------------------------------------ page */
+/* On a very wide screen the page stops growing and stays centred. Fixed layers (dialogs, menus) are unaffected. */
+#pool-backup { max-width: 1500px; margin-left: auto; margin-right: auto; }
+#pool-backup dl { margin: 0.4em 0; }
+#pool-backup dl > dd { min-width: 0; }   /* a wide field wraps instead of pushing past the page */
+
+/* ------------------------------------------------------------------ sections and text */
+#pool-backup .pb-section { margin-top: 1.5em; padding-top: 0.5em; border-top: 1px solid rgba(128,128,128,0.3); font-weight: bold; }
+#pool-backup .pb-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5em 2em; }
+#pool-backup .pb-head .pb-grow { flex: 1; }
+#pool-backup .pb-head input[type=button] { margin: 0; font-weight: normal; }
+/* A heading that folds a block away (Settings), remembered in localStorage. */
+#pool-backup .pb-coll { cursor: pointer; user-select: none; }
+#pool-backup .pb-coll .pb-chev { display: inline-block; width: 1em; font-size: 0.85em; transition: transform 0.15s; }
+#pool-backup .pb-coll[aria-expanded="true"] .pb-chev { transform: rotate(90deg); }
+#pool-backup .pb-setbody > .pb-section:first-child { border-top: 0; margin-top: 0.4em; }
+#pool-backup .pb-intro { margin: 0.4em 0 0.8em; color: #888; font-size: 0.9em; max-width: 60em; }
+#pool-backup .pb-sub { color: #888; font-size: 0.9em; }
+#pool-backup .pb-label { font-size: 0.8em; text-transform: uppercase; letter-spacing: 0.04em; color: #888; margin-bottom: 4px; }
+#pool-backup .pb-path { font-family: monospace; font-size: 0.95em; }
+#pool-backup .pb-ok { color: #3c3; } #pool-backup .pb-warn { color: #e0a000; } #pool-backup .pb-bad { color: #e05d44; }
+#pool-backup div.pb-warn { margin: 0 0 0.8em; padding: 8px 12px; border-left: 3px solid #e0a000; background: rgba(224,160,0,0.1); }
+#pool-backup pre { white-space: pre-wrap; font-family: monospace; font-size: 0.9em; max-height: 26em; overflow: auto;
+                 background: rgba(128,128,128,0.08); padding: 0.6em; border-radius: 4px; margin: 0.4em 0; }
+
+/* ------------------------------------------------------------------ form rows (Unraid's dl grid: label | field) */
+#pool-backup dd .pb-help { display: block; color: #888; font-size: 0.9em; margin: 3px 0 0; }
+#pool-backup dd .pb-help:empty { display: none; }
+#pool-backup dd .pb-ferr { display: block; color: #e05d44; font-size: 0.9em; margin: 3px 0 0; }
+#pool-backup .pb-invalid { border-color: #e05d44 !important; box-shadow: 0 1px 0 #e05d44 !important; }
+#pool-backup input.pb-wide, #pool-backup textarea.pb-wide { width: 340px; max-width: 100%; }
+#pool-backup select { width: auto; min-width: 0; align-self: flex-start; }
+#pool-backup select:not([multiple]) { padding-right: 22px !important; }   /* room for Unraid's arrow */
+#pool-backup .pb-row { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+#pool-backup .pb-row input, #pool-backup .pb-row select { margin: 0; width: auto; }
+#pool-backup .pb-row input[type=number] { width: 7em; }
+#pool-backup .pb-row label { margin: 0; }
+#pool-backup .pb-checks { display: inline-flex; flex-wrap: wrap; gap: 4px 16px; margin-right: 1em; }
+#pool-backup .pb-checks label { margin: 0; display: inline-flex; align-items: center; gap: 4px; }
+#pool-backup .pb-radios { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 20px; margin: 0.4em 0; }
+#pool-backup .pb-radios label { margin: 0; display: inline-flex; align-items: center; gap: 5px; }
+#pool-backup .pb-useglobal { display: block; margin: 0 0 4px; }   /* "Use the global ..." above the fields it locks */
+#pool-backup .pb-off { opacity: 0.4; }
+#pool-backup details.pb-adv { margin: 0.8em 0 0.4em; }
+#pool-backup details.pb-adv > summary { cursor: pointer; font-weight: bold; padding: 4px 0; }
+/* Unraid's folder picker (jquery.filetree) is positioned where it falls: a block wrapper puts it under the box. */
+#pool-backup .pb-pathbox { display: block; position: relative; }   /* the folder tree opens under its box, even in a table cell */
+#pool-backup .pb-scrollx .pb-pathbox .fileTree { position: static; }   /* a scrolling box would clip it: open in the flow */
+#pool-backup .pb-pathbox .fileTree { width: 340px; max-width: 90vw; max-height: 300px; overflow-y: auto; box-sizing: border-box;
+                                   box-shadow: 0 4px 16px rgba(0,0,0,0.25); }
+
+/* ------------------------------------------------------------------ buttons */
+#pool-backup .pb-buttons { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+#pool-backup .pb-buttons input[type=button] { width: auto; min-width: 8em; margin: 0; }
+#pool-backup .pb-nbtns input { margin: 0 8px 0 0; }   /* a settings section's Apply / Reset */
+#pool-backup .pb-link { background: none; border: 0; padding: 0; margin: 0; min-width: 0; color: #3c8dbc; cursor: pointer;
+                      font: inherit; letter-spacing: 0; text-transform: none; box-shadow: none; text-decoration: underline; }
+/* Icon button: no border, a grey hover. */
+#pool-backup .pb-ib { display: inline-flex; align-items: center; justify-content: center; gap: 3px; box-sizing: border-box; height: 32px; min-width: 32px;
+                    margin: 0; padding: 0 7px; border: 0; border-radius: 4px; background: none; color: inherit; box-shadow: none;
+                    font: inherit; font-size: 15px; letter-spacing: 0; text-transform: none; cursor: pointer; opacity: 0.85; }
+#pool-backup .pb-ib:hover:not(:disabled) { background: rgba(128,128,128,0.18); opacity: 1; }
+#pool-backup .pb-ib:disabled { opacity: 0.3; cursor: default; }
+#pool-backup .pb-ib.pb-on { color: #e0a000; opacity: 1; }
+#pool-backup .pb-ib.pb-danger:hover:not(:disabled) { color: #e05d44; }
+
+/* ------------------------------------------------------------------ cards */
+#pool-backup .pb-card { border: 1px solid rgba(128,128,128,0.3); border-radius: 6px; margin: 0 0 12px; }
+#pool-backup .pb-card-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 8px 12px;
+                           border-bottom: 1px solid rgba(128,128,128,0.2); background: rgba(128,128,128,0.06); border-radius: 6px 6px 0 0; }
+#pool-backup .pb-card-title { flex: 1; min-width: 10em; display: flex; align-items: center; gap: 8px; font-size: 1.05em; }
+#pool-backup .pb-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+#pool-backup .pb-actions input[type=button] { margin: 0; min-width: 0; padding: 4px 12px; }
+#pool-backup .pb-kebab { margin: 0; min-width: 0; padding: 4px 8px; border: 0; background: none; box-shadow: none; color: inherit;
+                       font-size: 1.1em; line-height: 1; cursor: pointer; border-radius: 4px; }
+#pool-backup .pb-kebab:hover, #pool-backup .pb-kebab:focus { background: rgba(128,128,128,0.18); outline: none; }
+#pool-backup .pb-grid { display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); }
+#pool-backup .pb-cell { padding: 8px 12px; min-width: 0; overflow-wrap: anywhere; }
+#pool-backup .pb-cell + .pb-cell { border-left: 1px solid rgba(128,128,128,0.15); }
+#pool-backup .pb-cell > div { margin: 1px 0; }
+#pool-backup .pb-problem { padding: 6px 12px; border-top: 1px solid rgba(128,128,128,0.15); }
+/* Drag to reorder, by the grip. */
+#pool-backup .pb-grip { cursor: grab; color: #888; padding: 2px 4px; margin: -2px 0 -2px -4px; border-radius: 3px; touch-action: none; }
+#pool-backup .pb-grip:hover, #pool-backup .pb-grip:focus { color: inherit; background: rgba(128,128,128,0.18); outline: none; }
+#pool-backup .pb-grip.pb-hidden { visibility: hidden; }
+#pool-backup .pb-card.pb-dragging { position: relative; z-index: 5; box-shadow: 0 8px 28px rgba(0,0,0,0.35); opacity: 0.95; }
+#pool-backup .pb-card.pb-dragging .pb-grip { cursor: grabbing; }
+@media (max-width: 1100px) {
+  #pool-backup .pb-grid { grid-template-columns: repeat(2, minmax(0,1fr)); }
+  #pool-backup .pb-cell:nth-child(3) { border-left: 0; }
+  #pool-backup .pb-cell:nth-child(n+3) { border-top: 1px solid rgba(128,128,128,0.15); }
+}
+@media (max-width: 640px) {
+  #pool-backup .pb-grid { grid-template-columns: minmax(0,1fr); }
+  #pool-backup .pb-cell + .pb-cell { border-left: 0; border-top: 1px solid rgba(128,128,128,0.15); }
+}
+
+/* ------------------------------------------------------------------ status */
+#pool-backup .pb-pill { font-size: 0.75em; padding: 1px 8px; border-radius: 10px; border: 1px solid currentColor; font-weight: normal; white-space: nowrap; }
+#pool-backup .pb-bar { position: relative; height: 8px; margin: 4px 0 2px; border-radius: 4px; background: rgba(128,128,128,0.25); overflow: hidden; }
+#pool-backup .pb-bar > div { height: 100%; background: #3c9; transition: width 0.5s; }
+#pool-backup .pb-bar > div.pb-near { background: #e0a000; }
+#pool-backup .pb-bar > div.pb-over { background: #e05d44; }
+#pool-backup .pb-bar > span { position: absolute; top: 0; bottom: 0; width: 2px; background: currentColor; opacity: 0.7; }   /* a threshold mark */
+
+/* ------------------------------------------------------------------ editor (attached under the card it edits) */
+#pool-backup .pb-editor { display: none; border: 1px solid rgba(128,128,128,0.3); border-radius: 6px; padding: 0 12px 8px; margin: 8px 0 12px; }
+#pool-backup .pb-editor .pb-section { border-top: 0; margin-top: 0.8em; }
+#pool-backup .pb-editor .pb-section ~ .pb-section { border-top: 1px solid rgba(128,128,128,0.2); }
+#pool-backup .pb-card.pb-editing { scroll-margin-top: 90px; margin-bottom: 0; border-color: #e68a00; border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
+#pool-backup .pb-editor.pb-attached { margin-top: 0; border-color: #e68a00; border-top: 1px dashed rgba(128,128,128,0.35);
+                                    border-top-left-radius: 0; border-top-right-radius: 0; background: rgba(128,128,128,0.03); }
+
+/* ------------------------------------------------------------------ compact tables (inside a field column) */
+#pool-backup .pb-table { width: auto; border-collapse: collapse; margin: 0.4em 0; }
+#pool-backup .pb-table th, #pool-backup .pb-table td { padding: 3px 14px 3px 0; text-align: left; font-weight: normal; border: 0; background: none; vertical-align: middle; }
+#pool-backup .pb-table th { color: #888; font-size: 0.9em; }
+#pool-backup .pb-table td.pb-c, #pool-backup .pb-table th.pb-c { text-align: center; }
+/* Unraid's theme sets white-space: nowrap on table cells: long text (a file name) needs a wrapper to wrap. */
+#pool-backup .pb-table tr.pb-tool td { border-top: 1px dashed rgba(128,128,128,0.4); padding-top: 6px; }   /* a catch-all or tool row, set apart at the bottom */
+#pool-backup .pb-table .pb-wrap { display: inline-block; max-width: 17em; white-space: normal; overflow-wrap: anywhere; }
+#pool-backup .pb-table input[type=button] { margin: 0; padding: 2px 10px; min-width: 0; font-size: 0.85em; }
+#pool-backup .pb-table input[type=text] { margin: 0; }
+#pool-backup .pb-scrollx { min-width: 0; max-width: 100%; overflow-x: auto; }
+
+/* ------------------------------------------------------------------ tooltip (the page's own: the browser's is slow) */
+#pool-backup .pb-tipbox { position: fixed; z-index: 9005; max-width: 380px; padding: 8px 10px; border-radius: 4px; display: none;
+                        background: #222; color: #eee; font-size: 12px; font-weight: normal; line-height: 1.45; white-space: pre-line;
+                        box-shadow: 0 4px 16px rgba(0,0,0,0.4); pointer-events: none; text-align: left; }
+#pool-backup [data-tip] { cursor: help; text-decoration: underline dotted rgba(128,128,128,0.6); text-underline-offset: 3px; }
+#pool-backup button[data-tip], #pool-backup .pb-menu [data-tip] { text-decoration: none; }
+
+/* ------------------------------------------------------------------ menus (kebab and right-click) */
+#pool-backup .pb-menu { position: fixed; z-index: 9004; min-width: 190px; padding: 4px 0; border-radius: 5px; display: none;
+                      background: var(--background-color, #f2f2f2); border: 1px solid rgba(128,128,128,0.35); box-shadow: 0 6px 24px rgba(0,0,0,0.35); }
+#pool-backup .pb-menu.open { display: block; }
+#pool-backup .pb-menu button { display: flex; align-items: center; gap: 10px; width: 100%; box-sizing: border-box; margin: 0; padding: 6px 14px;
+                             min-width: 0; border: 0; border-radius: 0; background: none; color: inherit; box-shadow: none; text-align: left;
+                             font: inherit; font-size: 0.95em; letter-spacing: 0; text-transform: none; cursor: pointer; white-space: nowrap; }
+#pool-backup .pb-menu button i { width: 1.1em; text-align: center; opacity: 0.8; }
+#pool-backup .pb-menu button:hover:not(.pb-off):not([disabled]),
+#pool-backup .pb-menu button:focus:not(.pb-off):not([disabled]) { background: rgba(128,128,128,0.18); outline: none; }
+#pool-backup .pb-menu button.pb-off, #pool-backup .pb-menu button[disabled] { opacity: 0.4; cursor: default; }
+#pool-backup .pb-menu button.pb-danger:hover:not(.pb-off):not([disabled]),
+#pool-backup .pb-menu button.pb-danger:focus:not(.pb-off):not([disabled]) { color: #e05d44; }
+#pool-backup .pb-menu .pb-menu-head { padding: 4px 14px 6px; font-size: 0.85em; color: #888; max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#pool-backup .pb-menu hr { margin: 4px 0; border: 0; border-top: 1px solid rgba(128,128,128,0.25); }
+
+/* ------------------------------------------------------------------ dialogs */
+#pool-backup .pb-modal { position: fixed; inset: 0; z-index: 9000; background: rgba(0,0,0,0.55); display: none; align-items: center; justify-content: center; }
+#pool-backup .pb-modal.open { display: flex; }
+#pool-backup .pb-dialog { width: min(1000px, 94vw); max-height: 88vh; display: flex; flex-direction: column; border-radius: 6px;
+                        box-shadow: 0 10px 40px rgba(0,0,0,0.5); border: 1px solid rgba(128,128,128,0.35); background: var(--background-color, #f2f2f2); }
+#pool-backup .pb-dlg-head { display: flex; align-items: center; gap: 1em; padding: 12px 16px; border-bottom: 1px solid rgba(128,128,128,0.3); }
+#pool-backup .pb-dlg-head h3 { margin: 0; font-size: 1.15em; flex: 1; min-width: 0; overflow-wrap: anywhere; }
+#pool-backup .pb-dlg-x { cursor: pointer; font-size: 1.4em; opacity: 0.7; background: none; border: 0; color: inherit; padding: 0 4px; min-width: 0; margin: 0; box-shadow: none; }
+#pool-backup .pb-dlg-x:hover { opacity: 1; }
+#pool-backup .pb-dlg-tools { padding: 8px 16px; display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; border-bottom: 1px solid rgba(128,128,128,0.2); }
+#pool-backup .pb-dlg-tools input[type=button] { margin: 0; padding: 4px 10px; min-width: 0; }
+#pool-backup .pb-dlg-tools select { margin: 0; padding: 3px 22px 3px 6px; }
+#pool-backup .pb-dlg-body { overflow: auto; padding: 6px 16px; flex: 1; min-height: 14em; }
+#pool-backup .pb-dlg-foot { padding: 10px 16px; border-top: 1px solid rgba(128,128,128,0.3); display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+#pool-backup .pb-dlg-foot .pb-grow { flex: 1; min-width: 14em; }
+#pool-backup .pb-dlg-foot input[type=button] { margin: 0; }
+
+/* ------------------------------------------------------------------ tree / list rows (a dialog's body) */
+#pool-backup ul.pb-tree { list-style: none; margin: 0; padding-left: 1.4em; }
+#pool-backup .pb-dlg-body > ul.pb-tree { padding-left: 0; }
+#pool-backup ul.pb-tree li { margin: 0; }
+#pool-backup .pb-node { display: flex; align-items: center; gap: 6px; padding: 2px 4px; border-radius: 3px; white-space: nowrap; }
+#pool-backup .pb-node:hover { background: rgba(128,128,128,0.12); }
+#pool-backup .pb-node input[type=checkbox] { margin: 0; flex-shrink: 0; }
+#pool-backup .pb-name { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+#pool-backup .pb-meta { color: #888; font-size: 0.88em; margin-left: auto; padding-left: 1.5em; flex-shrink: 0; }
+#pool-backup .pb-num { display: inline-block; min-width: 6em; text-align: right; font-variant-numeric: tabular-nums; }
+#pool-backup .pb-icon.fa-folder, #pool-backup .pb-icon.fa-folder-open { color: #e0a000; }
+#pool-backup .pb-node.pb-menu-on { background: rgba(60,141,188,0.18); }   /* the row a menu is open for */
+
+/* ------------------------------------------------------------------ phones and touch */
+@media (max-width: 640px) {
+  #pool-backup .pb-dialog { width: 100vw; height: 100vh; height: 100dvh; max-height: none; border-radius: 0; border: 0; }
+  #pool-backup .pb-dlg-head { padding: 10px 12px; }
+  #pool-backup .pb-dlg-tools { padding: 6px 12px; gap: 6px 8px; }
+  #pool-backup .pb-dlg-body { padding: 4px 8px; }
+  #pool-backup .pb-dlg-foot { padding: 8px 12px; }
+  #pool-backup .pb-dlg-foot .pb-grow { flex-basis: 100%; min-width: 0; }
+  #pool-backup .pb-dlg-foot > input[type=button] { flex: 1 1 40%; padding: 6px 4px; font-size: 0.8em; }
+}
+/* No hover on touch screens: what hover reveals is always shown, and menu rows are bigger to tap. */
+@media (hover: none) {
+  #pool-backup .pb-menu button { padding: 10px 16px; }
+}

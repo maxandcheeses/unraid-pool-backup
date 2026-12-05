@@ -6,24 +6,30 @@
 #
 #   pool-backup list                     all jobs with their schedule and last result
 #   pool-backup status <job>             one job in detail
-#   pool-backup check <job>              validate a job's settings (exit 1 and print the problem if invalid)
+#   pool-backup check <job>              validate a job's settings (exit 1 and print the problem if invalid);
+#                                        if valid, prints ok and then any warnings, one "warning: ..." line each
 #   pool-backup run <job> [--force] [--no-chain]
 #                                        sync now (what the schedule runs); --force ignores the change limit;
 #                                        --no-chain doesn't start the jobs linked to this one
-#   pool-backup dry-run <job>            show what a run would copy, change and delete; changes nothing
+#   pool-backup dry-run <job> [--all]    show what a run would copy, change and delete; changes nothing.
+#                                        Lists the first SHOW_CHANGES changes; --all lists every one (the page uses it)
 #   pool-backup remind <job>             notify if the job's deleted-files folder has anything in it
 #   pool-backup prune <job>              delete deleted-file runs older than the job's retention
 #   pool-backup empty <job>              delete all of the job's deleted-file runs
-#   pool-backup discard <job> [--from-file FILE] <run>[/path]...
-#                                        permanently delete whole runs or items inside them
-#   pool-backup restore <job> <source> [--overwrite] [--remove-restored] [--from-file FILE] [path...]
-#                                        copy files back to the pool share. <source> is "backup" (the current
+#   pool-backup discard <job> [--from-file FILE] <run>[/path]|<untracked item>...
+#                                        permanently delete whole runs, items inside them, or untracked items
+#                                        (anything else at the top of the deleted-files folder)
+#   pool-backup restore <job> <source> [--overwrite] [--remove-restored] [--to <disk>/<folder>] [--plan] [--from-file FILE] [path...]
+#                                        --plan: change nothing, print "plan: files=N bytes=B skip=S total=T" (the estimate)
+#                                        copy files back to the pool share (or, with --to, into /mnt/<disk>/<folder>:
+#                                        any mounted disk or pool, or user = /mnt/user; never into the backup). <source> is "backup" (the current
 #                                        backup) or a deleted-file run (YYYY-MM-DD_HHMMSS). Paths are relative to
 #                                        the share; none = everything. Existing pool files are skipped unless
 #                                        --overwrite. Nothing on the pool is deleted. --remove-restored (runs
 #                                        only) deletes each file from the run once it is on the pool; skipped
 #                                        files stay.
 #   pool-backup sources <job>            list what can be restored from (the backup and each run)
+#   pool-backup cancel <job>             stop the job's running run, dry run or restore (what rsync copied stays)
 #   pool-backup apply-schedule           rewrite the cron file from all jobs and reload cron
 #
 # Jobs are set up under Settings -> User Utilities -> Pool Backup, one file per job:
@@ -42,30 +48,46 @@ LOG_FILE=/var/log/$PLUGIN.log   # shown (and cleared) on the Settings page; entr
 LOG_MAX_LINES=2000
 RUN_GLOB='[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]_[0-9][0-9][0-9][0-9][0-9][0-9]'   # deleted-file run folders
 RSYNC_OPTS=(-aHX --delete --mkpath)
-SHOW_CHANGES=50                 # dry-run lists this many changed files
+SHOW_CHANGES=50                 # dry-run lists this many changes (all with --all; the page folds the rest away)
 POOLS_DIR=/boot/config/pools    # one <pool>.cfg per pool
 SHARES_DIR=/boot/config/shares  # one <share>.cfg per user share (Unraid's share settings)
 DISKS_INI=/var/local/emhttp/disks.ini   # Unraid's current state of every disk
+SHARE_CFG=/boot/config/share.cfg        # Unraid's global share settings (disks the mover is emptying)
+MOVER_PIDFILE=/var/run/mover.pid        # written by Unraid's mover while it runs
+# How long a run waits for the mover (MOVER_WAIT, seconds) comes from the global settings MOVER_WAIT_ON and
+# MOVER_WAIT_HOURS (see mover_settings); POOL_BACKUP_MOVER_WAIT (seconds) overrides the hours, for tests.
+MOVER_POLL=${POOL_BACKUP_MOVER_POLL:-60}      # how often it checks, in seconds
 # DEST_DISK="user": the backup goes to /mnt/user/<share>/..., where <share> is the backup folder's first folder.
 
 # Every setting a config file may hold. Only these names are read; the files are parsed, never sourced.
-GLOBAL_KEYS="NOTIFY REMIND_LEVEL JOB_ORDER"
-JOB_KEYS="ENABLED SRC_POOL SRC_SHARE DEST_DISK DEST_PATH DELETED_PATH KEEP_DELETED SCHEDULE RETENTION_DAYS REMIND_SCHEDULE MAX_CHANGES LINK_MODE LINK_JOB JOB_NOTIFY"
+GLOBAL_KEYS="NOTIFY REMIND_LEVEL JOB_ORDER MOVER_WAIT_ON MOVER_WAIT_HOURS"
+JOB_KEYS="ENABLED SRC_POOL SRC_SHARE DEST_DISK DEST_PATH DELETED_PATH KEEP_DELETED SCHEDULE RETENTION_DAYS REMIND_SCHEDULE MAX_CHANGES LINK_MODE LINK_JOB JOB_NOTIFY EXCLUDE EXCLUDE_HIDDEN KEEP_IN_SHARE"
 STATE_KEYS="LAST_RUN LAST_RESULT LAST_SUMMARY LAST_OK"
 
 # Generic defaults only - nothing site-specific.
-global_defaults() { NOTIFY=errors REMIND_LEVEL=alert JOB_ORDER=""; }   # JOB_ORDER: job names in display order
+# JOB_ORDER: job names in display order. MOVER_WAIT_ON: yes = a run waits while the mover runs, for at most
+# MOVER_WAIT_HOURS (0 = doesn't wait: the run doesn't start); no = runs ignore whether the mover is running.
+global_defaults() { NOTIFY=errors REMIND_LEVEL=alert JOB_ORDER="" MOVER_WAIT_ON=yes MOVER_WAIT_HOURS=6; }
 job_defaults() {
   ENABLED=yes SRC_POOL="" SRC_SHARE="" DEST_DISK="" DEST_PATH="" DELETED_PATH=""
   KEEP_DELETED=yes             # yes: deleted and overwritten files go to a dated run folder | no: deleted at once
   SCHEDULE=disabled RETENTION_DAYS=0 REMIND_SCHEDULE=disabled MAX_CHANGES=200
   JOB_NOTIFY=default           # default (the global NOTIFY) | none | errors | all
   LINK_MODE=none LINK_JOB=""   # none | after (in sequence) | after-ok (in sequence, only if it succeeded) | with (in parallel)
+  # Patterns to leave out, separated by ";": rsync wildcards (* ** ? [...]; a leading / anchors to the share,
+  # a trailing / matches only folders), or "re:" + an extended regular expression matched against the path
+  # relative to the share. Excluded items already in the backup stay there (never deleted).
+  EXCLUDE=""
+  EXCLUDE_HIDDEN=no            # yes: leave out every file and folder whose name starts with "."
+  KEEP_IN_SHARE=no             # yes: a file gone from the pool but still in the user share isn't treated as deleted
 }
 state_defaults() { LAST_RUN="" LAST_RESULT="" LAST_SUMMARY="" LAST_OK=""; }
 
 JOB=""
 NO_CHAIN=no
+FILTER_OPTS=()   # rsync's filter for the job (build_filters)
+KEPT=0 KEPT_LIST=""
+CANCEL_WHAT=""   # files gone from the pool but kept because they are still in the share (make_plan)
 
 # ---------------------------------------------------------------- logging, notifications
 
@@ -131,6 +153,8 @@ valid_share() { [[ $1 =~ ^${NAME_PART}$ ]]; }
 valid_rel()   { [[ $1 =~ ^${NAME_PART}(/${NAME_PART})*$ ]]; }   # no leading /, no . or .. parts
 valid_cron()  { [[ $1 =~ ^[0-9*/,-]+([[:space:]]+[0-9*/,-]+){4}$ ]]; }
 valid_sched() { [ "$1" = disabled ] || valid_cron "$1"; }
+valid_excludes() { [[ $1 != *[$'\n\r\t']* ]]; }   # the format only; each re: pattern must also compile (job_problem)
+valid_mover_hours() { [[ $1 =~ ^([0-9]|[1-9][0-9]|1[0-5][0-9]|16[0-8])$ ]]; }   # 0-168 (a week), whole hours
 CRON_RE='[0-9*/,-]+([[:space:]]+[0-9*/,-]+){4}'
 valid_runs()  { [ "$1" = disabled ] || [[ $1 =~ ^${CRON_RE}([[:space:]]*\;[[:space:]]*${CRON_RE})*$ ]]; }   # run times: cron;cron;...
 run_times()   { [ "$1" = disabled ] || tr ';' '\n' <<<"$1" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//'; }   # one per line
@@ -166,6 +190,14 @@ job_problem() {  # prints what is wrong with the loaded job, or nothing
   [[ $KEEP_DELETED =~ ^(yes|no)$ ]]     || { echo "invalid keep-deleted value '$KEEP_DELETED'"; return 0; }
   [[ $JOB_NOTIFY =~ ^(default|none|errors|all)$ ]] || { echo "invalid notification setting '$JOB_NOTIFY'"; return 0; }
   [[ $LINK_MODE =~ ^(none|after|after-ok|with)$ ]] || { echo "invalid link mode '$LINK_MODE'"; return 0; }
+  [[ $EXCLUDE_HIDDEN =~ ^(yes|no)$ ]]   || { echo "invalid hidden-files setting '$EXCLUDE_HIDDEN'"; return 0; }
+  [[ $KEEP_IN_SHARE =~ ^(yes|no)$ ]]    || { echo "invalid keep-in-share setting '$KEEP_IN_SHARE'"; return 0; }
+  valid_excludes "$EXCLUDE"             || { echo "invalid exclude patterns (no tabs or line breaks)"; return 0; }
+  local x
+  while IFS= read -r x; do
+    [[ $x == re:* ]] || continue
+    if [ -z "${x#re:}" ] || ! regex_ok "${x#re:}"; then echo "invalid regular expression in exclude patterns: ${x#re:}"; return 0; fi
+  done < <(exclude_list)
   if [ "$LINK_MODE" != none ]; then
     valid_job_name "$LINK_JOB" || { echo "invalid linked job '$LINK_JOB'"; return 0; }
     link_loop
@@ -242,7 +274,7 @@ load_job() {
   JOB=$1
   valid_job_name "$JOB" || die "invalid job name '$JOB'"
   [ -f "$JOB_DIR/$JOB.cfg" ] || die "no such job: $JOB"
-  global_defaults; parse_conf "$GLOBAL_CONF" "$GLOBAL_KEYS"
+  global_defaults; parse_conf "$GLOBAL_CONF" "$GLOBAL_KEYS"; mover_settings
   job_defaults;    parse_conf "$JOB_DIR/$JOB.cfg" "$JOB_KEYS"
   # A job's own notification setting replaces the global one for everything this job sends (runs, restores, reminders).
   if [[ $JOB_NOTIFY =~ ^(none|errors|all)$ ]]; then NOTIFY=$JOB_NOTIFY; fi
@@ -279,6 +311,59 @@ take_lock() {
   exec 9>"$RUN_DIR/$JOB.lock"
   # Logged: with several run times, a run still going when the next time comes makes that one skip.
   flock -n 9 || { logq "not started: $JOB is already running"; die "job $JOB is already running"; }
+  rm -f "$RUN_DIR/$JOB.pid"   # left by the last holder, which has ended
+}
+
+# After take_lock, for what can be cancelled (run, dry run, restore): <job>.pid names this process for
+# `pool-backup cancel`, which sends it TERM and stops its rsync. Bash runs the trap once the command it is
+# waiting for has ended.
+cancellable() {  # what
+  CANCEL_WHAT=$1
+  echo "$$ $1" > "$RUN_DIR/$JOB.pid"
+  trap on_cancel TERM
+}
+on_cancel() {
+  trap - TERM
+  rm -f "$RUN_DIR/$JOB.filter" "$RUN_DIR/$JOB.progress" "$RUN_DIR/$JOB.restore-items" "$RUN_DIR/$JOB.keep" "$RUN_DIR/$JOB.pid" "$RUN_DIR/$JOB.mover-wait"
+  log "cancelled: $CANCEL_WHAT stopped by the user (files already copied stay)"
+  if [ "$CANCEL_WHAT" = run ]; then save_state failed "cancelled by the user"; fi
+  echo "Cancelled."
+  exit 130
+}
+
+# The processes under pid in its own session: a job's rsync, tr, sleep... but not the linked jobs it started
+# (setsid gives those their own session), which keep running.
+job_children() {  # pid
+  local sid p st ppid psid
+  sid=$(awk '{print $6}' "/proc/$1/stat" 2>/dev/null) || return 0
+  for p in /proc/[0-9]*; do
+    st=$(cat "$p/stat" 2>/dev/null) || continue
+    st=${st##*) }                       # after "(name) ": state ppid pgrp session ...
+    read -r _ ppid _ psid _ <<<"$st"
+    if [ "$ppid" = "$1" ] && [ "$psid" = "$sid" ]; then echo "${p#/proc/}"; job_children "${p#/proc/}"; fi
+  done
+}
+
+cmd_cancel() {
+  load_job "$1"
+  local pid what kids
+  mkdir -p "$RUN_DIR"
+  if (exec 8>"$RUN_DIR/$JOB.lock"; flock -n 8); then die "job $JOB is not running"; fi
+  read -r pid what < "$RUN_DIR/$JOB.pid" 2>/dev/null || die "job $JOB is doing something that can't be cancelled"
+  if ! [[ $pid =~ ^[0-9]+$ ]] || ! [ -d "/proc/$pid" ] || ! tr '\0' ' ' < "/proc/$pid/cmdline" | grep -q "pool-backup"; then
+    die "job $JOB is doing something that can't be cancelled"
+  fi
+  kids=$(job_children "$pid")
+  kill -TERM "$pid"
+  # shellcheck disable=SC2086  # one pid per word
+  if [ -n "$kids" ]; then kill -TERM $kids 2>/dev/null || true; fi
+  # Wait (up to 15 s) for the job and its rsync to end: they hold the lock, and rsync finishes its current write.
+  local k left
+  for _ in $(seq 1 15); do
+    left=""; for k in $pid $kids; do [ ! -d "/proc/$k" ] || left=yes; done
+    [ -n "$left" ] || break; sleep 1
+  done
+  echo "cancelled the $what of $JOB"
 }
 
 is_mounted() { mountpoint -q "/mnt/$1" 2>/dev/null; }
@@ -327,6 +412,84 @@ user_dest_problem() {
   [ "$disks" -gt 0 ] || echo "the array has no data disks"
 }
 
+# ---------------------------------------------------------------- Unraid's mover
+
+mover_settings() {  # after reading the global settings: sane values, then MOVER_WAIT in seconds
+  [ "$MOVER_WAIT_ON" = no ] || MOVER_WAIT_ON=yes
+  valid_mover_hours "$MOVER_WAIT_HOURS" || MOVER_WAIT_HOURS=6
+  MOVER_WAIT=${POOL_BACKUP_MOVER_WAIT:-$((MOVER_WAIT_HOURS * 3600))}
+  [[ $MOVER_WAIT =~ ^[0-9]+$ ]] || MOVER_WAIT=$((MOVER_WAIT_HOURS * 3600))
+}
+
+mover_wait_text() {  # what a run started now does about the mover
+  if [ "$MOVER_WAIT_ON" = no ]; then echo "runs ignore the mover (waiting for it is off)"
+  elif [ "$MOVER_WAIT" -eq 0 ]; then echo "a run started now does not start (set not to wait for the mover)"
+  else echo "a run started now waits for it (at most $(duration "$MOVER_WAIT"))"; fi
+}
+
+duration() {  # seconds: "6 hours", "1 hour", "30 minutes"
+  local s=$1
+  if [ "$s" -ge 3600 ] && [ $((s % 3600)) -eq 0 ]; then
+    echo "$((s / 3600)) hour$([ "$s" -eq 3600 ] || echo s)"
+  else echo "$(( (s + 59) / 60 )) minute$([ "$s" -le 60 ] || echo s)"; fi
+}
+
+mover_running() {  # the same test the mover itself uses: the pid in its pid file is a running "mover"
+  local pid cmdline
+  [ -r "$MOVER_PIDFILE" ] || return 1
+  pid=$(tr -d '[:space:]' < "$MOVER_PIDFILE")
+  [[ $pid =~ ^[0-9]+$ && $pid -gt 0 ]] || return 1
+  [ -r "/proc/$pid/cmdline" ] || return 1
+  cmdline=$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null) || return 1
+  [[ $cmdline =~ (^|[[:space:]])([^[:space:]]*/)?mover([[:space:]]|$) ]]
+}
+
+# While the mover runs, a run waits (the page shows "waiting for the mover" while $RUN_DIR/<job>.mover-wait
+# exists). Returns 1 if it is still running after MOVER_WAIT seconds (at once if MOVER_WAIT is 0).
+# Does nothing when waiting for the mover is off (MOVER_WAIT_ON=no).
+wait_for_mover() {
+  [ "$MOVER_WAIT_ON" = yes ] && mover_running || return 0
+  [ "$MOVER_WAIT" -gt 0 ] || return 1
+  local waited=0 flag="$RUN_DIR/$JOB.mover-wait"
+  log "the mover is running: waiting for it to finish (at most $(duration "$MOVER_WAIT"))"
+  : > "$flag"
+  while mover_running; do
+    if [ "$waited" -ge "$MOVER_WAIT" ]; then rm -f "$flag"; return 1; fi
+    sleep "$MOVER_POLL"; waited=$((waited + MOVER_POLL))
+  done
+  rm -f "$flag"
+  log "the mover has finished (waited about $(( (waited + 59) / 60 )) minute(s)): continuing"
+}
+
+# Whether the mover moves this share's files off the source pool, as Unraid's mover decides it: "yes" moves
+# them from the primary pool (shareCachePool) to the secondary storage; "prefer" moves them from the secondary
+# pool (shareCachePool2) to the primary one. A file moved off the pool looks deleted to the next run.
+mover_moves_source() {  # prints where it moves them, or nothing
+  local use pool1 pool2
+  [ -f "$SHARES_DIR/$SRC_SHARE.cfg" ] || return 0
+  use=$(share_setting "$SRC_SHARE" shareUseCache)
+  pool1=$(share_setting "$SRC_SHARE" shareCachePool)
+  pool2=$(share_setting "$SRC_SHARE" shareCachePool2)
+  if [ "$use" = yes ] && [ -n "$pool1" ] && [ "$pool1" = "$SRC_POOL" ]; then
+    echo "the mover moves the $SRC_SHARE share's files from $SRC_POOL to ${pool2:-the array}"
+  elif [ "$use" = prefer ] && [ -n "$pool2" ] && [ "$pool2" = "$SRC_POOL" ]; then
+    echo "the mover moves the $SRC_SHARE share's files from $SRC_POOL to $pool1"
+  fi
+}
+
+disk_emptying() {  # disk: true if the mover is set to empty this array disk (it moves every share folder off it)
+  local e
+  e=$(sed -n 's/^shareUserEmptying="\(.*\)"[[:space:]]*$/\1/p' "$SHARE_CFG" 2>/dev/null | tail -n 1)
+  [[ ",${e//[[:space:]]/}," == *",$1,"* ]]
+}
+
+job_warnings() {  # things that don't stop a run but should be fixed, one per line
+  local m; m=$(mover_moves_source)
+  if [ -n "$m" ] && [ "$KEEP_DELETED" = yes ] && [ "$KEEP_IN_SHARE" = no ]; then
+    echo "$m, so each file it moves looks deleted to the next run and goes to the deleted-files folder. Turn on Keep files still in the share, or back up a share whose files stay on the pool (no secondary storage)."
+  fi
+}
+
 other_copies() {  # disks/pools (other than the source pool) that also have a top-level folder named like the share
   local d n out=""
   for d in /mnt/*/; do
@@ -361,7 +524,7 @@ untracked_note() {  # one line describing untracked items, or nothing
   [ ${#UNTRACKED[@]} -gt 0 ] || return 0
   local list="${UNTRACKED[*]:0:5}"
   [ ${#UNTRACKED[@]} -le 5 ] || list+=" ..."
-  echo "${#UNTRACKED[@]} item(s) ($(human "$UNTRACKED_SIZE")) in $DEL_ROOT are not run folders, so Empty and auto-delete leave them alone: $list"
+  echo "${#UNTRACKED[@]} item(s) ($(human "$UNTRACKED_SIZE")) in $DEL_ROOT are not run folders, so Empty and auto-delete leave them alone (delete them from Browse deleted files if they are not needed): $list"
 }
 
 prune_runs() {  # deletes run folders older than RETENTION_DAYS (0 = keep forever)
@@ -384,6 +547,17 @@ preflight() {  # checks shared by run and dry-run; prints the problem or nothing
     p=$(user_dest_problem); [ -z "$p" ] || { echo "$p"; return 0; }
   else
     is_mounted "$DEST_DISK" || { echo "$DEST_DISK is not mounted"; return 0; }
+    ! disk_emptying "$DEST_DISK" || {
+      echo "the mover is set to empty $DEST_DISK (Shares settings), which would move the backup off it"; return 0; }
+  fi
+  if [ "$KEEP_IN_SHARE" = yes ] && ! is_mounted user; then
+    echo "user shares are not mounted (is the array started?), so files still in the share can't be told from deleted ones"; return 0
+  fi
+  if [ "$KEEP_DELETED" = no ] && [ "$KEEP_IN_SHARE" = no ]; then
+    p=$(mover_moves_source)
+    [ -z "$p" ] || {
+      echo "$p, and this job deletes immediately: every file it moves would be removed from the backup for good. Turn on Keep files still in the share, set the share's secondary storage to none, or set this job to move deleted files to the deleted-files folder"
+      return 0; }
   fi
   [ -d "$SRC" ] || { echo "$SRC does not exist"; return 0; }
   [ -n "$(find "$SRC" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null)" ] \
@@ -391,9 +565,81 @@ preflight() {  # checks shared by run and dry-run; prints the problem or nothing
 }
 
 PLAN="" NEW=0 CHANGED=0 DELETED=0 BYTES=0
+# ---------------------------------------------------------------- excludes, files kept because they are in the share
+
+exclude_list() {  # EXCLUDE's patterns, one per line, trimmed, empty ones dropped
+  local x
+  tr ';' '\n' <<<"$EXCLUDE" | while IFS= read -r x; do
+    x=${x#"${x%%[![:space:]]*}"}; x=${x%"${x##*[![:space:]]}"}
+    if [ -n "$x" ]; then printf '%s\n' "$x"; fi
+  done
+}
+
+regex_ok() { grep -E -e "$1" </dev/null >/dev/null 2>&1; [ $? -ne 2 ]; }   # same check as the page's
+
+rsync_literal() {  # relative path: an rsync filter pattern matching exactly it, anchored at the share
+  local p=$1
+  # rsync reads \ as an escape only when the pattern has a wildcard character; then escape them all.
+  if [[ $p == *[*?[]* ]]; then
+    p=${p//\\/\\\\}; p=${p//\*/\\*}; p=${p//\?/\\?}; p=${p//\[/\\[}; p=${p//\]/\\]}
+  fi
+  printf '/%s\n' "$p"
+}
+
+# Writes the job's rsync filter file (exclude rules, then P = protect rules for $1, a file of relative paths)
+# and sets FILTER_OPTS. Regex patterns become one exclude per matching path, found in the source and the backup,
+# so a path excluded on one side is excluded on the other too (as rsync does for wildcards).
+build_filters() {
+  local protect=${1:-} f="$RUN_DIR/$JOB.filter" x
+  local -a res=()
+  FILTER_OPTS=()
+  mkdir -p "$RUN_DIR"
+  {
+    if [ "$EXCLUDE_HIDDEN" = yes ]; then echo "- .*"; fi
+    while IFS= read -r x; do
+      if [[ $x == re:* ]]; then res+=(-e "${x#re:}"); else printf -- '- %s\n' "$x"; fi
+    done < <(exclude_list)
+    if [ ${#res[@]} -gt 0 ]; then
+      { (cd "$SRC" 2>/dev/null && find . -mindepth 1 -printf '%P\n'); (cd "$DST" 2>/dev/null && find . -mindepth 1 -printf '%P\n'); } \
+        | LC_ALL=C sort -u | { grep -E "${res[@]}" || true; } \
+        | awk 'p != "" && index($0, p "/") == 1 { next } { print; p = $0 }' \
+        | while IFS= read -r x; do printf -- '- %s\n' "$(rsync_literal "$x")"; done
+    fi
+    if [ -n "$protect" ] && [ -s "$protect" ]; then
+      while IFS= read -r x; do printf -- 'P %s\n' "$(rsync_literal "$x")"; done < "$protect"
+    fi
+  } > "$f"
+  if [ -s "$f" ]; then FILTER_OPTS=(--filter="merge $f"); fi
+}
+
 make_plan() {  # dry run: fills PLAN (itemized list) and the counters; returns 1 if rsync fails
+  build_filters
+  plan_once || return 1
+  KEPT=0 KEPT_LIST=""
+  # Files gone from the pool but still in the user share (on another disk or pool) are protected and planned again.
+  if [ "$KEEP_IN_SHARE" = yes ] && [ "$DELETED" -gt 0 ]; then
+    local keep="$RUN_DIR/$JOB.keep" rel
+    : > "$keep"
+    while IFS= read -r rel; do
+      rel=${rel%/}
+      if [ -e "/mnt/user/$SRC_SHARE/$rel" ] || [ -L "/mnt/user/$SRC_SHARE/$rel" ]; then printf '%s\n' "$rel" >> "$keep"; fi
+    done < <(grep '^\*deleting' <<<"$PLAN" | cut -c13-)
+    KEPT=$(grep -c '' "$keep" || true); KEPT_LIST=$(cat "$keep")
+    if [ "$KEPT" -gt 0 ]; then build_filters "$keep"; plan_once || return 1; fi
+    rm -f "$keep"
+  fi
+}
+
+exclude_text() {  # the job's excludes in words, or nothing
+  local t="" x
+  if [ "$EXCLUDE_HIDDEN" = yes ]; then t="hidden files and folders"; fi
+  while IFS= read -r x; do t+="${t:+, }$x"; done < <(exclude_list)
+  printf '%s' "$t"
+}
+
+plan_once() {
   local out
-  out=$(rsync "${RSYNC_OPTS[@]}" -n --itemize-changes --stats "$SRC/" "$DST/" 2>&1) || { PLAN=$out; return 1; }
+  out=$(rsync "${RSYNC_OPTS[@]}" "${FILTER_OPTS[@]+"${FILTER_OPTS[@]}"}" -n --itemize-changes --stats "$SRC/" "$DST/" 2>&1) || { PLAN=$out; return 1; }
   PLAN=$(grep -E '^(>f|\*deleting|cd)' <<<"$out" || true)
   NEW=$(grep -c '^>f+' <<<"$PLAN" || true)
   CHANGED=$(grep -c '^>f\.' <<<"$PLAN" || true)
@@ -402,7 +648,9 @@ make_plan() {  # dry run: fills PLAN (itemized list) and the counters; returns 1
   BYTES=${BYTES:-0}
 }
 
-plan_summary() { echo "$NEW new, $CHANGED changed, $DELETED deleted ($(human "$BYTES") to copy)"; }
+plan_summary() {
+  echo "$NEW new, $CHANGED changed, $DELETED deleted ($(human "$BYTES") to copy)$([ "${KEPT:-0}" -eq 0 ] || echo "; $KEPT kept: gone from the pool but still in the share")"
+}
 
 # ---------------------------------------------------------------- commands
 
@@ -417,25 +665,38 @@ cmd_run() {
     esac
     shift
   done
-  take_lock
+  take_lock; cancellable run
   fail_run() {
     log "ERROR $1"; save_state failed "$1"; notify alert "Pool Backup: $JOB failed" "$1"
     start_followers failed; exit 1
   }
   start_followers start
+  mover_wait() {
+    wait_for_mover && return 0
+    if [ "$MOVER_WAIT" -eq 0 ]; then
+      fail_run "the mover is running and Pool Backup is set not to wait for it (Mover settings), so the backup did not start. It runs again at its next time."
+    fi
+    fail_run "the mover was still running after $(duration "$MOVER_WAIT"), so the backup did not start. It runs again at its next time."
+  }
+  check_and_plan() {  # safety checks, then the plan and the change limit
+    p=$(preflight); [ -z "$p" ] || fail_run "$p"
+    log "checking $SRC -> $DST"
+    make_plan || fail_run "rsync dry run failed: $(tail -n 3 <<<"$PLAN" | tr '\n' ' ')"
+    log "plan: $(plan_summary)"
+    if [ "$force" != --force ] && [ "$MAX_CHANGES" -gt 0 ] && [ $((DELETED + CHANGED)) -gt "$MAX_CHANGES" ]; then
+      fail_run "would delete $DELETED and replace $CHANGED files, more than the limit of $MAX_CHANGES. Check $SRC, then run once with Force if this is intended."
+    fi
+  }
 
-  p=$(preflight); [ -z "$p" ] || fail_run "$p"
+  mover_wait
+  check_and_plan
+  # The mover may have started while planning: wait again, and plan again since it may have moved files.
+  if [ "$MOVER_WAIT_ON" = yes ] && mover_running; then mover_wait; check_and_plan; fi
   others=$(other_copies)
   if [ -n "$others" ]; then
     log "WARNING the $SRC_SHARE share also has a folder on: $others. Files deleted from the pool still show in the share until you remove those copies."
   fi
-
-  log "checking $SRC -> $DST"
-  make_plan || fail_run "rsync dry run failed: $(tail -n 3 <<<"$PLAN" | tr '\n' ' ')"
-  log "plan: $(plan_summary)"
-  if [ "$force" != --force ] && [ "$MAX_CHANGES" -gt 0 ] && [ $((DELETED + CHANGED)) -gt "$MAX_CHANGES" ]; then
-    fail_run "would delete $DELETED and replace $CHANGED files, more than the limit of $MAX_CHANGES. Check $SRC, then run once with Force if this is intended."
-  fi
+  local w; w=$(job_warnings); if [ -n "$w" ]; then log "WARNING $w"; fi
 
   local -a keep_opts=()
   del_dir=""
@@ -447,45 +708,82 @@ cmd_run() {
   fi
   mkdir -p "$RUN_DIR"
   err="$RUN_DIR/$JOB.rsync-err"
-  rsync "${RSYNC_OPTS[@]}" "${keep_opts[@]}" "$SRC/" "$DST/" 2>"$err" || rc=$?
+  # The same filters as the plan: excludes, and the files kept because they are still in the share.
+  # Progress for the page (rsync_progress), with the plan's totals.
+  set +e
+  rsync "${RSYNC_OPTS[@]}" "${FILTER_OPTS[@]+"${FILTER_OPTS[@]}"}" "${keep_opts[@]+"${keep_opts[@]}"}" --info=progress2 --no-inc-recursive \
+    --itemize-changes "$SRC/" "$DST/" 2>"$err" | tr '\r' '\n' | rsync_progress "$RUN_DIR/$JOB.progress" backup "$BYTES" $((NEW + CHANGED))
+  rc=${PIPESTATUS[0]}
+  set -e
+  rm -f "$RUN_DIR/$JOB.filter" "$RUN_DIR/$JOB.progress"
   # 24 = files vanished while copying (e.g. renamed mid-run): harmless, the next run picks them up
-  if [ $rc -ne 0 ] && [ $rc -ne 24 ]; then
+  if [ "$rc" -ne 0 ] && [ "$rc" -ne 24 ]; then
     fail_run "rsync exited with code $rc: $(tail -n 3 "$err" | tr '\n' ' ')"
   fi
 
   prune_runs
   summary="$NEW new, $CHANGED changed, $DELETED deleted"
+  if [ "${KEPT:-0}" -gt 0 ]; then summary+=", $KEPT kept (still in the share)"; fi
   if [ -n "$del_dir" ] && [ -d "$del_dir" ]; then summary+="; old versions kept in $del_dir"
   elif [ "$KEEP_DELETED" = no ] && [ $((DELETED + CHANGED)) -gt 0 ]; then summary+="; old versions not kept"; fi
   if [ -n "$others" ]; then summary+="; warning: share also on $others"; fi
+  if [ -n "$w" ]; then summary+="; warning: the mover moves this share's files off the pool"; fi
   log "done: $summary"
   save_state ok "$summary"
   notify normal "Pool Backup: $JOB complete" "$summary"
   start_followers ok
 }
 
+dry_list() {  # title, items (one per line), --all or nothing: one section of the dry-run report
+  local items=$2 n
+  [ -n "$items" ] || return 0
+  n=$(grep -c '' <<<"$items" || true)
+  # The page folds each list by this layout: a "Title (N):" line, then its items indented by two spaces.
+  echo; echo "$1 ($n):"
+  if [ "$3" = --all ] || [ "$n" -le "$SHOW_CHANGES" ]; then printf '  %s\n' "${items//$'\n'/$'\n  '}"
+  else
+    sed -n "1,${SHOW_CHANGES}s/^/  /p" <<<"$items"
+    echo "  ... and $((n - SHOW_CHANGES)) more"; CUT=yes
+  fi
+}
+
 cmd_dry_run() {
   load_job "$1"
-  local p n
-  take_lock
+  local p all=${2:-} CUT=no
+  [ -z "$all" ] || [ "$all" = --all ] || die "usage: pool-backup dry-run <job> [--all]"
+  take_lock; cancellable "dry run"
   p=$(preflight); [ -z "$p" ] || die "cannot run: $p"
-  echo "Dry run for $JOB: $SRC -> $DST (nothing is changed)"
+  echo "Dry run for $JOB (nothing is changed)"
+  echo "  from the pool:  $SRC"
+  echo "  to the backup:  $DST"
   make_plan || die "rsync failed: $PLAN"
-  echo "Would copy: $(plan_summary)"
+  rm -f "$RUN_DIR/$JOB.filter"
+  local gone="moved to the deleted-files folder" ex dirs
+  [ "$KEEP_DELETED" = yes ] || gone="deleted for good"
+  dirs=$(grep -c '^cd+' <<<"$PLAN" || true)
+  ex=$(exclude_text)
+  echo
+  if [ -z "$PLAN" ] && [ "$KEPT" -eq 0 ]; then echo "The backup is up to date: a run would change nothing."
+  else
+    echo "A run would:"
+    echo "  back up:   $NEW new file(s)$([ "$dirs" -eq 0 ] || echo ", $dirs new folder(s)") ($(human "$BYTES") to copy, changed files included)"
+    echo "  update:    $CHANGED changed file(s) (the old versions are $gone)"
+    echo "  remove:    $DELETED item(s) gone from the pool ($gone)"
+    if [ "$KEEP_IN_SHARE" = yes ]; then echo "  keep:      $KEPT item(s) gone from the pool but still in the share (left in the backup)"; fi
+  fi
+  if [ -n "$ex" ]; then echo "  leave out: $ex"; fi
   if [ "$MAX_CHANGES" -gt 0 ] && [ $((DELETED + CHANGED)) -gt "$MAX_CHANGES" ]; then
     echo "NOTE: more than the change limit ($MAX_CHANGES) - a scheduled run would stop; use Run with Force."
   fi
   local others; others=$(other_copies)
   if [ -n "$others" ]; then echo "WARNING: the $SRC_SHARE share also has a folder on: $others"; fi
-  n=$(grep -c '' <<<"$PLAN" || true)
-  if [ -n "$PLAN" ]; then
-    local gone="moved to the deleted-files folder"; [ "$KEEP_DELETED" = yes ] || gone="deleted for good"
-    echo; echo "Changes (> new or changed file, *deleting = removed from the backup, $gone; changed files' old versions too):"
-    head -n "$SHOW_CHANGES" <<<"$PLAN"
-    if [ "$n" -gt "$SHOW_CHANGES" ]; then echo "... and $((n - SHOW_CHANGES)) more"; fi
-  else
-    echo "The backup is up to date."
-  fi
+  local w; w=$(job_warnings); if [ -n "$w" ]; then echo "WARNING: $w"; fi
+  if mover_running; then echo "NOTE: the mover is running now: $(mover_wait_text)."; fi
+  dry_list "New files to back up" "$(grep '^>f+' <<<"$PLAN" | cut -c13- || true)" "$all"
+  dry_list "Changed files to update (old versions $gone)" "$(grep '^>f\.' <<<"$PLAN" | cut -c13- || true)" "$all"
+  dry_list "Gone from the pool, removed from the backup ($gone)" "$(grep '^\*deleting' <<<"$PLAN" | cut -c13- || true)" "$all"
+  dry_list "Gone from the pool but still in the share, kept in the backup" "$KEPT_LIST" "$all"
+  if [ "$CUT" = yes ]; then echo; echo "Each list shows its first $SHOW_CHANGES; pool-backup dry-run $JOB --all lists everything."; fi
   logq "dry run: $(plan_summary)"
 }
 
@@ -504,6 +802,8 @@ cmd_status() {
   echo "  schedule: ${SCHEDULE//;/; }   reminder: $REMIND_SCHEDULE   auto-delete: $keep   change limit: $MAX_CHANGES"
   echo "  notify:   $NOTIFY$([ "$JOB_NOTIFY" = default ] && echo " (global setting)" || echo " (this job's own setting)")"
   echo "  linked:   runs $(link_text)"
+  local ex; ex=$(exclude_text); if [ -n "$ex" ]; then echo "  leaves out: $ex"; fi
+  if [ "$KEEP_IN_SHARE" = yes ]; then echo "  keeps:    files gone from the pool but still in the share"; fi
   if [ "$LINK_MODE" != none ] && [ ! -f "$JOB_DIR/$LINK_JOB.cfg" ]; then echo "  WARNING:  linked job $LINK_JOB does not exist"; fi
   local f; f=$( { followers start; followers ok; followers failed; } | cut -d' ' -f1 | sort -u | tr '\n' ' ')
   if [ -n "$f" ]; then echo "  starts:   ${f% } (linked to this job)"; fi
@@ -511,6 +811,8 @@ cmd_status() {
   echo "  last ok:  ${LAST_OK:-never}"
   p=$(job_problem); if [ -n "$p" ]; then echo "  PROBLEM:  $p"; fi
   others=$(other_copies); if [ -n "$others" ]; then echo "  WARNING:  the $SRC_SHARE share also has a folder on: $others"; fi
+  local w; w=$(job_warnings); if [ -n "$w" ]; then echo "  WARNING:  $w"; fi
+  if mover_running; then echo "  mover:    running now: $(mover_wait_text)"; fi
 }
 
 cmd_check() {
@@ -518,6 +820,7 @@ cmd_check() {
   local p; p=$(job_problem)
   [ -z "$p" ] || die "$p"
   echo "ok"
+  job_warnings | sed 's/^/warning: /'
 }
 
 cmd_list() {
@@ -542,7 +845,7 @@ cmd_remind() {
     msg="$files files ($(human "$DEL_SIZE")) from ${#RUNS[@]} runs, ${RUNS[0]} to ${RUNS[-1]}, in $DEL_ROOT. Review them, then empty the folder from Settings -> Pool Backup."
   fi
   u=$(untracked_note)
-  if [ -n "$u" ]; then msg="${msg:+$msg }Also: $u - remove them by hand."; fi
+  if [ -n "$u" ]; then msg="${msg:+$msg }Also: $u."; fi
   echo "$msg"
   logq "reminder: $msg"
   [ "$NOTIFY" = none ] || send_notify "$REMIND_LEVEL" "Pool Backup: empty $JOB deleted files ($(human "$DEL_SIZE"))" "$msg"
@@ -564,8 +867,10 @@ cmd_empty() {
   log "emptied $DEL_ROOT: deleted ${#RUNS[@]} runs ($(human "$DEL_SIZE"))"
 }
 
-# Permanently delete items from the deleted-files folder: whole runs (YYYY-MM-DD_HHMMSS) or paths inside
-# them. Every path is checked before anything is deleted; nothing outside a run folder can be named.
+# Permanently delete items from the deleted-files folder: whole runs (YYYY-MM-DD_HHMMSS), paths inside them,
+# or untracked items (a single name at the top of the deleted-files folder that isn't a run). Every path is
+# checked before anything is deleted; nothing outside the deleted-files folder can be named. Only an explicit
+# list deletes untracked items: Empty and auto-delete never do.
 cmd_discard() {
   load_job "$1"; shift
   local p run rest listfile="" files=0 bytes=0 t
@@ -583,13 +888,16 @@ cmd_discard() {
       if [ -n "$p" ]; then items+=("$p"); fi
     done < "$listfile"
   fi
-  [ ${#items[@]} -gt 0 ] || die "usage: pool-backup discard <job> [--from-file FILE] <run>[/path]..."
+  [ ${#items[@]} -gt 0 ] || die "usage: pool-backup discard <job> [--from-file FILE] <run>[/path]|<untracked item>..."
   take_lock
   is_mounted "$DEST_DISK" || die "$(unmounted)"
   for p in "${items[@]}"; do
     p=${p%/}; run=${p%%/*}; rest=${p#"$run"}; rest=${rest#/}
-    [[ $run =~ $RUN_RE ]] || die "not a deleted-files run: $run"
-    if [ -n "$rest" ]; then valid_restore_path "$rest" || die "invalid path '$p'"; fi   # empty = the whole run
+    if [[ $run =~ $RUN_RE ]]; then
+      if [ -n "$rest" ]; then valid_restore_path "$rest" || die "invalid path '$p'"; fi   # empty = the whole run
+    else   # an untracked item: one name, directly in the deleted-files folder
+      if [ -n "$rest" ] || ! valid_restore_path "$p"; then die "not a deleted-files run or an untracked item: $p"; fi
+    fi
     t="$DEL_ROOT/$p"
     [ -e "$t" ] || [ -L "$t" ] || die "not found: $p"
   done
@@ -600,9 +908,9 @@ cmd_discard() {
       bytes=$((bytes + $(du -sb -- "$t" | cut -f1)))
       rm -rf -- "${DEL_ROOT:?}/$p"
     fi
-    runs+=("${p%%/*}")
+    if [[ ${p%%/*} =~ $RUN_RE ]]; then runs+=("${p%%/*}"); fi
   done
-  for run in $(printf '%s\n' "${runs[@]}" | sort -u); do
+  for run in $(printf '%s\n' "${runs[@]+"${runs[@]}"}" | sort -u); do
     if [ -d "$DEL_ROOT/$run" ]; then
       find "$DEL_ROOT/$run" -mindepth 1 -depth -type d -empty -delete 2>/dev/null || true
       if rmdir "$DEL_ROOT/$run" 2>/dev/null; then log "run $run is now empty and was removed"; fi
@@ -637,16 +945,73 @@ cmd_sources() {
   done
 }
 
+# Reads rsync's output (--info=progress2 --itemize-changes). Progress lines update the progress file, at most
+# once a second: a line "<kind> <percent> <bytes copied> <bytes to copy> <speed> <time left> <files copied>
+# <files to copy>", then a line with the item rsync is on. rsync's own percent counts every file it checks, the
+# skipped ones too, and its time left is only the current file's, so both are worked out here from the plan's
+# totals and the average speed so far. Item lines pass through for a restore (it counts them), other lines always.
+progress_bytes() {  # number (may have a decimal point) unit (K M G T P or nothing): whole bytes
+  local int=${1%%.*} frac=000 m=1
+  if [[ $1 == *.* ]]; then frac="${1#*.}000"; frac=${frac:0:3}; fi
+  case $2 in K) m=1000 ;; M) m=1000000 ;; G) m=1000000000 ;; T) m=1000000000000 ;; P) m=1000000000000000 ;; esac
+  if [ "$m" = 1 ]; then echo "$((10#$int))"; else echo $(( (10#$int * 1000 + 10#$frac) * m / 1000 )); fi
+}
+rsync_progress() {  # progress-file kind bytes-to-copy files-to-copy
+  local line last=-1 start="" b=0 speed=- n=0 pct=0 eta=- el left cur="" item_re='^([<>ch.][fdLDS][^ ]{9}|[*]deleting) '
+  write_progress() {
+    pct=0; eta=-
+    if [ "$3" -gt 0 ]; then pct=$((b * 100 / $3)); [ "$pct" -le 100 ] || pct=100; fi
+    el=$((SECONDS - ${start:-$SECONDS}))
+    if [ "$b" -gt 0 ] && [ "$el" -gt 0 ] && [ "$3" -gt "$b" ]; then
+      left=$(( ($3 - b) * el / b )); eta=$(printf '%d:%02d:%02d' $((left / 3600)) $((left % 3600 / 60)) $((left % 60)))
+    fi
+    printf '%s %s %s %s %s %s %s %s\n%s\n' "$2" "$pct" "$b" "$3" "$speed" "$eta" "$n" "$4" "$cur" > "$1.tmp" && mv -f "$1.tmp" "$1"
+  }
+  write_progress "$@"
+  while IFS= read -r line; do
+    # Bytes as rsync prints them: "1,234,567", "1,234,567B" (newer rsync) or "1.23G" (human-readable).
+    if [[ $line =~ ^[[:space:]]*([0-9][0-9,.]*)([KMGTP]?)B?[[:space:]]+[0-9]+%[[:space:]]+([^[:space:]]+) ]]; then
+      b=$(progress_bytes "${BASH_REMATCH[1]//,/}" "${BASH_REMATCH[2]}"); speed=${BASH_REMATCH[3]}
+      if [[ $line =~ xfr#([0-9]+) ]]; then n=${BASH_REMATCH[1]}; fi
+      [ -n "$start" ] || start=$SECONDS
+      if [ "$SECONDS" != "$last" ]; then last=$SECONDS; write_progress "$@"; fi
+    elif [[ $line =~ $item_re ]]; then
+      cur=${line:12}; [ "${line:0:1}" != "*" ] || cur="removing ${line:12}"
+      if [ "$2" = restore ]; then printf '%s\n' "$line"; fi
+    elif [ -n "$line" ]; then printf '%s\n' "$line"; fi
+  done
+  write_progress "$@"
+}
+
+# Where a restore may go instead of the pool share: /mnt/<dev>/<rel>, dev a mounted disk or pool or user (any
+# user share). Never into or around the backup or deleted-files folder (the same data through /mnt/user counts),
+# since that would change the backup. Prints the problem, or nothing. Same rules as the page's restore_target_problem.
+restore_target_problem() {  # dev rel
+  local dev=$1 rel=$2 b
+  valid_dest "$dev" || { echo "invalid disk or pool '$dev'"; return 0; }
+  valid_rel "$rel"  || { echo "invalid folder '$rel' (folder names separated by /)"; return 0; }
+  is_mounted "$dev" || { echo "/mnt/$dev is not mounted"; return 0; }
+  if [ "$dev" = "$DEST_DISK" ] || [ "$dev" = user ] || [ "$DEST_DISK" = user ]; then
+    for b in "$DEST_PATH" "$DELETED_PATH"; do
+      case "$rel/" in "$b/"*) echo "/mnt/$dev/$rel is inside the job's backup or deleted-files folder"; return 0 ;; esac
+      case "$b/" in "$rel/"*) echo "/mnt/$dev/$rel contains the job's backup or deleted-files folder"; return 0 ;; esac
+    done
+  fi
+}
+
 cmd_restore() {
   load_job "$1"
   local source=${2:-} overwrite=no remove=no listfile="" p root out rc=0 n new over total=0 skip left=0
   local -a paths=() args=() opts=(-aHX --itemize-changes)
-  [ -n "$source" ] || die "usage: pool-backup restore <job> <backup|YYYY-MM-DD_HHMMSS> [--overwrite] [--remove-restored] [--from-file FILE] [path...]"
+  local to="" target plan=no
+  [ -n "$source" ] || die "usage: pool-backup restore <job> <backup|YYYY-MM-DD_HHMMSS> [--overwrite] [--remove-restored] [--to <disk>/<folder>] [--from-file FILE] [path...]"
   shift 2
   while [ $# -gt 0 ]; do
     case $1 in
       --overwrite) overwrite=yes ;;
       --remove-restored) remove=yes ;;
+      --to) to=${2:-}; shift ;;
+      --plan) plan=yes ;;
       --from-file) listfile=${2:-}; shift ;;
       *) paths+=("$1") ;;
     esac
@@ -659,11 +1024,17 @@ cmd_restore() {
     done < "$listfile"
   fi
 
-  take_lock
+  take_lock; cancellable restore
   p=$(job_problem); [ -z "$p" ] || die "cannot restore: $p"
   root=$(restore_root "$source") || die "unknown source '$source' - use backup or a run folder name (pool-backup sources $JOB)"
   is_mounted "$DEST_DISK" || die "$(unmounted)"
-  is_mounted "$SRC_POOL"  || die "pool $SRC_POOL is not mounted"
+  target=$SRC
+  if [ -n "$to" ]; then
+    p=$(restore_target_problem "${to%%/*}" "$([[ $to == */* ]] && echo "${to#*/}")"); [ -z "$p" ] || die "cannot restore there: $p"
+    target="/mnt/${to%%/*}/${to#*/}"
+  else
+    is_mounted "$SRC_POOL" || die "pool $SRC_POOL is not mounted"
+  fi
   [ -d "$root" ] || die "$root does not exist"
   # Removing only ever applies to a deleted-files run: the backup itself is never touched by a restore.
   if [ "$remove" = yes ] && ! [[ $source =~ $RUN_RE ]]; then die "--remove-restored works only when restoring from a deleted-files run"; fi
@@ -681,23 +1052,43 @@ cmd_restore() {
   # are not part of the transfer and stay in the run.
   if [ "$remove" = yes ]; then opts+=(--remove-source-files); fi
 
-  mkdir -p "$SRC"
-  if [ ${#args[@]} -eq 0 ]; then
-    log "restoring everything from $root to $SRC (overwrite: $overwrite)"
-    out=$(rsync "${opts[@]}" "$root/" "$SRC/" 2>&1) || rc=$?
-  else
-    log "restoring ${#args[@]} item(s) from $root to $SRC (overwrite: $overwrite)"
-    out=$(rsync "${opts[@]}" -R "${args[@]}" "$SRC/" 2>&1) || rc=$?
+  local -a srcs=("$root/")
+  if [ ${#args[@]} -gt 0 ]; then srcs=(-R "${args[@]}"); fi
+
+  # The estimate (what a restore with these options would copy, changing nothing): printed with --plan, and
+  # the totals for the progress shown while it copies.
+  local pbytes pfiles
+  out=$(rsync "${opts[@]}" --mkpath -n --stats "${srcs[@]}" "$target/" 2>&1) || rc=$?
+  if [ $rc -ne 0 ] && [ $rc -ne 24 ]; then die "rsync dry run failed: $(grep -v '^[>c.]' <<<"$out" | tail -n 3 | tr '\n' ' ')"; fi
+  rc=0
+  pfiles=$(grep -cE '^>f' <<<"$out" || true)
+  pbytes=$(sed -n 's/^Total transferred file size: \([0-9,]*\) bytes.*/\1/p' <<<"$out" | tr -d ,); pbytes=${pbytes:-0}
+  if [ "$plan" = yes ]; then
+    echo "plan: files=$pfiles bytes=$pbytes skip=$((total > pfiles ? total - pfiles : 0)) total=$total"
+    return 0
   fi
+
+  mkdir -p "$target"
+  if [ ${#args[@]} -eq 0 ]; then log "restoring everything from $root to $target (overwrite: $overwrite)"
+  else log "restoring ${#args[@]} item(s) from $root to $target (overwrite: $overwrite)"; fi
+  # Progress for the page goes to $RUN_DIR/<job>.progress (rsync_progress), the itemized list to a file read below.
+  local ilist="$RUN_DIR/$JOB.restore-items" prog="$RUN_DIR/$JOB.progress"
+  mkdir -p "$RUN_DIR"
+  set +e
+  rsync "${opts[@]}" --info=progress2 --no-inc-recursive "${srcs[@]}" "$target/" 2>&1 | tr '\r' '\n' | rsync_progress "$prog" restore "$pbytes" "$pfiles" > "$ilist"
+  rc=${PIPESTATUS[0]}
+  set -e
+  out=$(cat "$ilist"); rm -f "$ilist" "$prog"
   new=$(grep -c '^>f+' <<<"$out" || true)
   over=$(grep -c '^>f\.' <<<"$out" || true)
   n=$(grep -cE '^>f' <<<"$out" || true)
   if [ "$n" -gt 0 ]; then
     echo "Restored files:"
-    grep -E '^>f' <<<"$out" | cut -c13- | head -n 100
+    # awk reads all of its input: head would close the pipe early and, under pipefail, end the script here
+    awk 'substr($0, 1, 2) == ">f" && c++ < 100 { print substr($0, 13) }' <<<"$out"
     if [ "$n" -gt 100 ]; then echo "... and $((n - 100)) more"; fi
   fi
-  if [ $rc -ne 0 ] && [ $rc -ne 24 ]; then
+  if [ "$rc" -ne 0 ] && [ "$rc" -ne 24 ]; then
     log "ERROR restore: rsync exited with code $rc: $(grep -v '^[>c.]' <<<"$out" | tail -n 3 | tr '\n' ' ')"
     notify alert "Pool Backup: $JOB restore failed" "rsync exited with code $rc"
     exit 1
@@ -713,11 +1104,12 @@ cmd_restore() {
     log "removed $((total - left)) restored file(s) from the deleted-files run $source; $left file(s) kept there"
   fi
   skip=$((total > n ? total - n : 0))
-  log "restored $n of $total file(s) to $SRC from $source ($new new, $over overwritten, $skip already on the pool and skipped)"
+  local there="on the pool"; [ "$target" = "$SRC" ] || there="in $target"
+  log "restored $n of $total file(s) to $target from $source ($new new, $over overwritten, $skip already $there and skipped)"
   if [ "$n" -eq 0 ] && [ "$skip" -gt 0 ]; then
-    echo "Nothing to restore: all $skip file(s) are already on the pool. Choose to overwrite them to replace them with the restored version."
+    echo "Nothing to restore: all $skip file(s) are already $there. Choose to overwrite them to replace them with the restored version."
   fi
-  notify normal "Pool Backup: $JOB restore complete" "$n file(s) restored to $SRC from $source"
+  notify normal "Pool Backup: $JOB restore complete" "$n file(s) restored to $target from $source"
 }
 
 cmd_apply_schedule() {
@@ -752,13 +1144,14 @@ case "${1:-}" in
   status)         need_job "${2:-}" status;  cmd_status "$2" ;;
   check)          need_job "${2:-}" check;   cmd_check "$2" ;;
   run)            need_job "${2:-}" run;     shift; cmd_run "$@" ;;
-  dry-run)        need_job "${2:-}" dry-run; cmd_dry_run "$2" ;;
+  dry-run)        need_job "${2:-}" dry-run; cmd_dry_run "$2" "${3:-}" ;;
   remind)         need_job "${2:-}" remind;  cmd_remind "$2" ;;
   prune)          need_job "${2:-}" prune;   cmd_prune "$2" ;;
   empty)          need_job "${2:-}" empty;   cmd_empty "$2" ;;
   discard)        need_job "${2:-}" discard; shift; cmd_discard "$@" ;;
   sources)        need_job "${2:-}" sources; cmd_sources "$2" ;;
   restore)        need_job "${2:-}" restore; shift; cmd_restore "$@" ;;
+  cancel)         need_job "${2:-}" cancel;  cmd_cancel "$2" ;;
   apply-schedule) cmd_apply_schedule ;;
-  *) sed -n '2,29p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
+  *) sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
 esac

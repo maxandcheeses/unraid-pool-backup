@@ -49,7 +49,7 @@ cleanup() {
   echo "== cleanup"
   for j in pbt-b pbt-c pbt-a pbt-e; do php_post "{\"action\":\"delete-job\",\"JOB\":\"$j\"}" >/dev/null 2>&1; done
   rm -f $CFG/jobs/pbt-*.cfg $CFG/state/pbt-*.state $RUN/pbt-*
-  rm -rf -- /mnt/$POOL/pbtest-a /mnt/$POOL/pbtest-b /mnt/$POOL/pbtest-c /mnt/$POOL/pbtest-empty \
+  rm -rf -- /mnt/$POOL/pbtest-a /mnt/$POOL/pbtest-b /mnt/$POOL/pbtest-c /mnt/$POOL/pbtest-empty /mnt/$POOL/pbtest-restore \
             /mnt/$DISK/backups/pbtest-a* /mnt/$DISK/backups/pbtest-b* /mnt/$DISK/backups/pbtest-c* /mnt/$DISK/backups/pbtest-empty*
   cp "$GLOBAL_BACKUP" $CFG/pool-backup.cfg; rm -f "$GLOBAL_BACKUP"
   $PB apply-schedule >/dev/null
@@ -87,7 +87,7 @@ check "status lists linked jobs"         bash -c "$PB status pbt-a | grep -q 'st
 check "list shows test jobs"             bash -c "$PB list | grep -q pbt-a"
 
 echo "== dry run and first run (with linked jobs)"
-check "dry run plans 8 new files"        bash -c "$PB dry-run pbt-a | grep -q 'Would copy: 8 new'"
+check "dry run plans 8 new files"        bash -c "$PB dry-run pbt-a | grep -q '^  back up: *8 new file'"
 check "dry run copied nothing"           test ! -e /mnt/$DISK/backups/pbtest-a
 out=$($PB run pbt-a 2>&1); idle pbt-a pbt-b pbt-c; sleep 1; idle pbt-b pbt-c
 check "run a: ok"                        test "$(state pbt-a)" = ok
@@ -95,6 +95,8 @@ check "run a: backup has all 8 files"    test "$(find /mnt/$DISK/backups/pbtest-
 check "linked 'with' job c ran"          test "$(state pbt-c)" = ok
 check "linked 'after-ok' job b ran"      test "$(state pbt-b)" = ok
 check "lock released after run"          bash -c "( exec 8>$RUN/pbt-a.lock; flock -n 8 )"
+check "run a: no progress file left"     test ! -e $RUN/pbt-a.progress
+check "run a: file list not in the output" bash -c "! grep -q '^>f' <<<\"\$1\"" _ "$out"
 
 echo "== change limit, force, deleted-files runs"
 rm -f /mnt/$POOL/pbtest-a/Photos/img{1,2,3,4,5}.jpg
@@ -119,15 +121,34 @@ check "restore from run: removed from run"   test "$(find /mnt/$DISK/backups/pbt
 echo changed > /mnt/$POOL/pbtest-a/Docs/notes.txt
 out=$($PB restore pbt-a backup Docs/notes.txt 2>&1)
 check "restore without overwrite skips existing" bash -c "grep -q changed /mnt/$POOL/pbtest-a/Docs/notes.txt && grep -q 'already on the pool' <<<'$out'"
+check "restore plan: existing file skipped"  bash -c "$PB restore pbt-a backup --plan Docs/notes.txt | grep -qx 'plan: files=0 bytes=0 skip=1 total=1'"
+check "restore plan: overwrite copies it"     bash -c "$PB restore pbt-a backup --plan --overwrite Docs/notes.txt | grep -q '^plan: files=1 bytes=[1-9][0-9]* skip=0 total=1$'"
+check "restore plan changes nothing"          grep -q changed /mnt/$POOL/pbtest-a/Docs/notes.txt
+r=$(php_post '{"action":"restore-plan","JOB":"pbt-a","SRC":"backup","PATHS":"[\"Docs/notes.txt\"]","OVERWRITE":"yes"}')
+check "page estimate"                         grep -q '"files":1,"bytes":[1-9][0-9]*,"skip":0,"total":1' <<<"$r"
 $PB restore pbt-a backup --overwrite Docs/notes.txt >/dev/null 2>&1
+check "no progress file left after a restore" test ! -e $RUN/pbt-a.progress -a ! -e $RUN/pbt-a.restore-items
 check "restore with overwrite replaces"  grep -q 'notes a' /mnt/$POOL/pbtest-a/Docs/notes.txt
 check "restore never touches the backup" test "$(find /mnt/$DISK/backups/pbtest-a -type f | wc -l)" = 3
 check "reject restore path with .."      bash -c "! $PB restore pbt-a backup ../../etc"
+$PB restore pbt-a backup --to "$POOL/pbtest-restore/here" Docs/notes.txt >/dev/null 2>&1
+check "restore --to another folder"      grep -q 'notes a' "/mnt/$POOL/pbtest-restore/here/Docs/notes.txt"
+check "restore --to leaves the pool share alone" test "$(find /mnt/$POOL/pbtest-a -type f | wc -l)" -gt 0
+check "restore --to refuses the backup folder"   bash -c "! $PB restore pbt-a backup --to $DISK/backups/pbtest-a/x Docs/notes.txt"
+check "restore --to refuses a parent of it"      bash -c "! $PB restore pbt-a backup --to $DISK/backups Docs/notes.txt"
+check "restore --to refuses the deleted folder"  bash -c "! $PB restore pbt-a backup --to $DISK/backups/pbtest-a-deleted Docs/notes.txt"
+check "restore --to refuses it via user shares"  bash -c "! $PB restore pbt-a backup --to user/backups/pbtest-a Docs/notes.txt"
+check "restore --to refuses .."                  bash -c "! $PB restore pbt-a backup --to $POOL/../etc Docs/notes.txt"
+check "restore --to refuses a bare disk"         bash -c "! $PB restore pbt-a backup --to $POOL Docs/notes.txt"
+r=$(php_post "{\"action\":\"restore\",\"JOB\":\"pbt-a\",\"SRC\":\"backup\",\"PATHS\":\"[]\",\"TO_DISK\":\"$DISK\",\"TO_PATH\":\"backups/pbtest-a-deleted/x\"}")
+check "page refuses restoring into the deleted folder" grep -q "Can't restore there" <<<"$r"
 
 echo "== deleted files: discard, prune, empty, untracked items, reminder"
 $PB discard pbt-a "$RUN1/Photos/img3.jpg" >/dev/null 2>&1
 check "discard one file from a run"      test ! -e /mnt/$DISK/backups/pbtest-a-deleted/$RUN1/Photos/img3.jpg
-check "discard refuses paths outside runs" bash -c "! $PB discard pbt-a notarun/x"
+check "discard refuses paths inside non-runs" bash -c "! $PB discard pbt-a notarun/x"
+check "discard refuses .. "               bash -c "! $PB discard pbt-a .."
+check "discard refuses absolute paths"    bash -c "! $PB discard pbt-a /etc"
 mkdir -p /mnt/$DISK/backups/pbtest-a-deleted/2020-01-01_000000; echo old > /mnt/$DISK/backups/pbtest-a-deleted/2020-01-01_000000/f
 echo mine > /mnt/$DISK/backups/pbtest-a-deleted/my-notes.txt
 sed -i 's/^RETENTION_DAYS=.*/RETENTION_DAYS="30"/' $CFG/jobs/pbt-a.cfg
@@ -141,6 +162,11 @@ check "reminder: job notify none sends nothing" test "$(ls /tmp/notifications/un
 $PB empty pbt-a >/dev/null 2>&1
 check "empty removes run folders"        test ! -e /mnt/$DISK/backups/pbtest-a-deleted/$RUN1
 check "empty keeps untracked items"      test -f /mnt/$DISK/backups/pbtest-a-deleted/my-notes.txt
+mkdir -p /mnt/$DISK/backups/pbtest-a-deleted/old-stuff/sub; echo x > /mnt/$DISK/backups/pbtest-a-deleted/old-stuff/sub/f
+$PB discard pbt-a my-notes.txt >/dev/null 2>&1
+check "discard deletes an untracked file" test ! -e /mnt/$DISK/backups/pbtest-a-deleted/my-notes.txt
+check "discard refuses inside untracked"  bash -c "! $PB discard pbt-a old-stuff/sub"
+check "deleted-files folder still there"  test -d /mnt/$DISK/backups/pbtest-a-deleted/old-stuff
 
 echo "== delete immediately"
 r=$(php_post '{"action":"save-job","JOB":"pbt-c","KEEP_DELETED":"maybe"}'); check "reject bad keep-deleted value" grep -q 'Invalid setting for deleted files' <<<"$r"
@@ -172,8 +198,20 @@ check "status JSON lists test jobs"      bash -c "php -r '\$d=json_decode(stream
 check "shares lists pool folders"        bash -c "php_get() { :; }; cd $INC && php -r '\$_SERVER[\"REQUEST_METHOD\"]=\"GET\"; \$_GET=[\"action\"=>\"shares\",\"pool\"=>\"$POOL\"]; include \"exec.php\";' | grep -q pbtest-a"
 check "tree lists the backup"            bash -c "cd $INC && php -r '\$_SERVER[\"REQUEST_METHOD\"]=\"GET\"; \$_GET=[\"action\"=>\"tree\",\"JOB\"=>\"pbt-a\",\"SRC\"=>\"backup\"]; include \"exec.php\";' | grep -q notes.txt"
 check "deleted-tree shows untracked"     bash -c "cd $INC && php -r '\$_SERVER[\"REQUEST_METHOD\"]=\"GET\"; \$_GET=[\"action\"=>\"deleted-tree\",\"JOB\"=>\"pbt-a\"]; include \"exec.php\";' | grep -q '\"untracked\":true'"
-php_post '{"action":"move-job","JOB":"pbt-c","DIR":"up"}' >/dev/null
-check "move-job changes the order"       bash -c "$PB list | awk '{print \$1}' | grep -n pbt- | head -1 | grep -q pbt-c || $PB list | awk '{print \$1}' | grep -B1 -m1 pbt-b | head -1 | grep -q pbt-c"
+r=$(php_post '{"action":"discard","JOB":"pbt-a","PATHS":"[\"old-stuff/sub\"]"}'); check "backend refuses paths inside untracked" grep -q 'Only runs' <<<"$r"
+r=$(php_post '{"action":"discard","JOB":"pbt-a","PATHS":"[\"old-stuff\"]"}')
+check "backend deletes an untracked folder" test ! -e /mnt/$DISK/backups/pbtest-a-deleted/old-stuff
+# Drag to reorder: swap pbt-b and pbt-c, leaving every other job where it is.
+order=$(php_get '{"action":"status"}' | php -r '$n=array_column(json_decode(stream_get_contents(STDIN),true)["jobs"],"name"); $b=array_search("pbt-b",$n); $c=array_search("pbt-c",$n); [$n[$b],$n[$c]]=[$n[$c],$n[$b]]; echo implode(" ",$n);')
+php_post "{\"action\":\"order-jobs\",\"ORDER\":\"$order\"}" >/dev/null
+check "order-jobs changes the order"     bash -c "test \$($PB list | awk '{print \$1}' | grep -n -x pbt-c | cut -d: -f1) -lt \$($PB list | awk '{print \$1}' | grep -n -x pbt-b | cut -d: -f1)"
+r=$(php_post '{"action":"order-jobs","ORDER":"pbt-a nosuchjob"}'); check "order-jobs refuses unknown jobs" grep -q 'No such job' <<<"$r"
+php_post '{"action":"enable-job","JOB":"pbt-c","ENABLED":"no"}' >/dev/null
+check "enable-job disables a job"         grep -qx 'ENABLED="no"' $CFG/jobs/pbt-c.cfg
+check "enable-job changes nothing else"  grep -q '^LINK_JOB="pbt-a"' $CFG/jobs/pbt-c.cfg
+php_post '{"action":"enable-job","JOB":"pbt-c","ENABLED":"yes"}' >/dev/null
+check "enable-job enables a job"          grep -qx 'ENABLED="yes"' $CFG/jobs/pbt-c.cfg
+r=$(php_post '{"action":"enable-job","JOB":"pbt-c","ENABLED":"maybe"}'); check "enable-job refuses bad values" grep -q 'Invalid enabled' <<<"$r"
 r=$(php_post '{"action":"delete-job","JOB":"pbt-a"}'); check "delete refused while jobs link to it" grep -q 'linked to pbt-a' <<<"$r"
 r=$(php_post '{"action":"start","JOB":"pbt-a","MODE":"dry-run"}'); idle pbt-a
 check "page start (dry run) runs and writes output" grep -q 'Dry run for pbt-a' $RUN/pbt-a.out

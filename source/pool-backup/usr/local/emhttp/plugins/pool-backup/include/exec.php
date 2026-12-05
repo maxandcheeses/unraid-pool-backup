@@ -1,21 +1,27 @@
 <?php
 /* pool-backup webGUI backend.
  *   GET  action=status               global settings, every job (settings, last result, running, deleted files), pools,
- *                                    destinations, user shares that use only the array, log
+ *                                    destinations, user shares that use only the array, whether the mover runs, log
  *   GET  action=shares&pool=<pool>   top-level folders on a pool (the shares a job can back up)
  *   GET  action=sources&JOB=<job>    what a job can restore from: the backup and each deleted-files run
  *   GET  action=tree&JOB=&SRC=       everything in a restore source, as a nested tree (capped at TREE_MAX items)
  *   GET  action=deleted-tree&JOB=    the whole deleted-files folder as a tree: one node per run, then untracked items
- *   POST action=save-global          NOTIFY, REMIND_LEVEL
+ *   GET  action=output&JOB=          the whole output of the job's last run started from the page (status has only its end)
+ *   POST action=save-global          NOTIFY, REMIND_LEVEL, MOVER_WAIT_ON, MOVER_WAIT_HOURS
  *   POST action=save-job             create or update a job (NEW=1 to create), then re-apply the schedule
  *   POST action=delete-job           remove a job's settings (the backup and deleted files stay on disk);
  *                                    refused while other jobs are linked to it
  *   POST action=start                start a job in the background: MODE=run|force|dry-run
  *   POST action=empty                delete all of a job's deleted-file runs
- *   POST action=discard              permanently delete PATHS (JSON list of RUN or RUN/path) from the deleted-files folder
+ *   POST action=discard              permanently delete PATHS (JSON list of RUN, RUN/path or an untracked item's name) from
+ *                                    the deleted-files folder
  *   POST action=remind               send a job's reminder now (only if its deleted-files folder has content)
- *   POST action=restore              restore PATHS (JSON list; empty = everything) from SRC to the pool, OVERWRITE=yes|no
- *   POST action=move-job             move a job up or down in the displayed order: DIR=up|down (stored as JOB_ORDER)
+ *   POST action=restore              restore PATHS (JSON list; empty = everything) from SRC to the pool, OVERWRITE=yes|no;
+ *                                    TO_DISK + TO_PATH = restore into /mnt/<TO_DISK>/<TO_PATH> instead
+ *   POST action=restore-plan         the same fields: estimate it (files to copy, bytes, files skipped), changing nothing
+ *   POST action=enable-job           enable or disable a job: ENABLED=yes|no (changes nothing else); a disabled job
+ *                                    isn't started by its schedule, linked jobs or action=start (except a dry run)
+ *   POST action=order-jobs           the order jobs are shown in: ORDER = job names separated by spaces (stored as JOB_ORDER)
  *   POST action=clear-log            empty the plugin's log file (syslog is not touched)
  * POSTs need csrf_token (checked by Unraid's local_prepend.php before this file runs). */
 header('Content-Type: application/json');
@@ -29,17 +35,26 @@ const SHARES_DIR = '/boot/config/shares';   // Unraid's user share settings, one
 const SCRIPT    = '/usr/local/emhttp/plugins/pool-backup/scripts/pool-backup';
 const RUN_DIR   = '/var/run/pool-backup';
 const LOG       = '/var/log/pool-backup.log';
+const OUTPUT_TAIL = 80;               // lines of a run's output in status (polled while jobs run)
+const OUTPUT_MAX  = 32 * 1024 * 1024; // bytes of output action=output returns (the rest stays in the file)
+const MOVER_PIDFILE = '/var/run/mover.pid';
 const RUN_GLOB  = '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]_[0-9][0-9][0-9][0-9][0-9][0-9]';
 const RESERVED  = ['user', 'user0', 'disks', 'remotes', 'addons', 'rootshare'];
 const USER_DEST = 'user';   // DEST_DISK for a user share: /mnt/user/<share>/..., <share> = the backup folder's first folder
 
-const GLOBAL_DEFAULTS = ['NOTIFY' => 'errors', 'REMIND_LEVEL' => 'alert', 'JOB_ORDER' => ''];   // JOB_ORDER: job names, space-separated
+// JOB_ORDER: job names, space-separated. MOVER_WAIT_ON: yes = runs wait while the mover runs, for at most
+// MOVER_WAIT_HOURS (0 = don't wait: the run doesn't start); no = runs ignore the mover. Same as the script.
+const GLOBAL_DEFAULTS = ['NOTIFY' => 'errors', 'REMIND_LEVEL' => 'alert', 'JOB_ORDER' => '',
+                         'MOVER_WAIT_ON' => 'yes', 'MOVER_WAIT_HOURS' => '6'];
 const JOB_DEFAULTS = [
     'ENABLED' => 'yes', 'SRC_POOL' => '', 'SRC_SHARE' => '', 'DEST_DISK' => '', 'DEST_PATH' => '', 'DELETED_PATH' => '',
     'KEEP_DELETED' => 'yes',   // yes = deleted and overwritten files go to a dated run folder; no = deleted at once
     'SCHEDULE' => 'disabled', 'RETENTION_DAYS' => '0', 'REMIND_SCHEDULE' => 'disabled', 'MAX_CHANGES' => '200',
     'LINK_MODE' => 'none', 'LINK_JOB' => '',
     'JOB_NOTIFY' => 'default',   // default = the global NOTIFY setting; none | errors | all override it for this job   // also run with (parallel) or after (sequence) another job
+    // Left out: patterns separated by ";" (rsync wildcards, or "re:" + an extended regex), hidden files (yes|no).
+    'EXCLUDE' => '', 'EXCLUDE_HIDDEN' => 'no',
+    'KEEP_IN_SHARE' => 'no',   // yes = a file gone from the pool but still in the user share isn't treated as deleted
 ];
 const LINK_MODES = ['none', 'after', 'after-ok', 'with'];
 const STATE_DEFAULTS = ['LAST_RUN' => '', 'LAST_RESULT' => '', 'LAST_SUMMARY' => '', 'LAST_OK' => ''];
@@ -49,6 +64,8 @@ const NAME_PART = '[A-Za-z0-9][A-Za-z0-9._ ()+,@-]*';   // same as the script's 
 const RE_JOB  = '/^[a-z0-9][a-z0-9_-]{0,39}$/D';
 const RE_DEV  = '/^[A-Za-z0-9_-]+$/D';
 const RE_CRON = '/^(disabled|[0-9*\/,-]+(\s+[0-9*\/,-]+){4})$/D';
+const RE_EXCLUDE = '/^[^\n\r\t]*$/D';   // exclude patterns: the format only, same as valid_excludes
+const RE_HOURS = '/^([0-9]|[1-9][0-9]|1[0-5][0-9]|16[0-8])$/D';   // mover wait, 0-168 hours, same as valid_mover_hours
 const RE_RUNS = '/^(disabled|[0-9*\/,-]+(\s+[0-9*\/,-]+){4}(\s*;\s*[0-9*\/,-]+(\s+[0-9*\/,-]+){4})*)$/D';   // run times, same as valid_runs
 const MAX_RUNS = 24;
 
@@ -109,6 +126,14 @@ function array_shares() {
     return array_values($s);
 }
 
+/* Unraid's mover is running: the same test as the script's mover_running (and the mover's own). */
+function mover_running() {
+    $pid = trim((string)@file_get_contents(MOVER_PIDFILE));
+    if (!preg_match('/^[1-9][0-9]*$/D', $pid)) return false;
+    $cmd = @file_get_contents("/proc/$pid/cmdline");
+    return $cmd !== false && (bool)preg_match('#(^|\s)(\S*/)?mover(\s|$)#', str_replace("\0", ' ', $cmd));
+}
+
 function pools() {   // configured pools, mounted or not
     $p = [];
     foreach (glob(POOLS_DIR . '/*.cfg') ?: [] as $f) $p[] = basename($f, '.cfg');
@@ -144,7 +169,7 @@ function job_names() {
         if (preg_match(RE_JOB, $n)) $j[] = $n;
     }
     sort($j);
-    // The order set with the up/down buttons first; jobs not in it (new ones) follow alphabetically. Same as the script.
+    // The order set by dragging the cards first; jobs not in it (new ones) follow alphabetically. Same as the script.
     $order = preg_split('/\s+/', read_conf(GLOBAL_CONF, GLOBAL_DEFAULTS)['JOB_ORDER'], -1, PREG_SPLIT_NO_EMPTY);
     $first = array_values(array_unique(array_intersect($order, $j)));
     return array_merge($first, array_values(array_diff($j, $first)));
@@ -196,7 +221,7 @@ function total_size($paths) {   // bytes in these folders (du -c total line)
 }
 
 /* Run folders (managed: Empty and auto-delete remove them) and everything else in the deleted-files folder
- * ("untracked": never touched by the plugin, so the page warns about it). */
+ * ("untracked": Empty and auto-delete leave it alone, so the page warns about it; it can be deleted by name). */
 function deleted_info($dir) {
     $paths = glob($dir . '/' . RUN_GLOB, GLOB_ONLYDIR) ?: [];
     sort($paths);
@@ -220,9 +245,40 @@ function other_copies($c) {
     return $o;
 }
 
-function output_tail($name, $n = 80) {
-    $lines = @file(RUN_DIR . "/$name.out", FILE_IGNORE_NEW_LINES) ?: [];
-    return implode("\n", array_slice($lines, -$n));
+/* The end of a job's output, without reading the whole file (a dry run lists every change, so it can be long):
+ * [text, more lines before it?, key that changes when the file does]. */
+function output_tail($name) {
+    $f = RUN_DIR . "/$name.out";
+    if (!is_file($f)) return ['', false, ''];
+    clearstatcache(true, $f);
+    $lines = explode("\n", rtrim((string)shell_exec('tail -n ' . (OUTPUT_TAIL + 1) . ' ' . escapeshellarg($f) . ' 2>/dev/null'), "\n"));
+    $more = count($lines) > OUTPUT_TAIL;
+    if ($more) array_shift($lines);
+    return [implode("\n", $lines), $more, filemtime($f) . '-' . filesize($f)];
+}
+
+/* A running run's or restore's progress (the script's <job>.progress: rsync_progress), or null. */
+function job_progress($name) {
+    $l = explode("\n", (string)@file_get_contents(RUN_DIR . "/$name.progress"), 3);
+    if (!preg_match('/^(backup|restore) (\d+) (\d+) (\d+) (\S+) (\S+) (\d+) (\d+)$/D', $l[0], $m)) return null;
+    return ['kind' => $m[1], 'pct' => (int)$m[2], 'bytes' => (int)$m[3], 'totalBytes' => (int)$m[4],
+            'speed' => $m[5] === '-' ? '' : $m[5], 'eta' => $m[6] === '-' ? '' : $m[6],
+            'done' => (int)$m[7], 'total' => (int)$m[8], 'current' => $l[1] ?? ''];
+}
+
+/* What a running job is doing, if it can be cancelled (the script's <job>.pid: "pid what"), or ''. */
+function job_doing($name) {
+    $l = trim((string)@file_get_contents(RUN_DIR . "/$name.pid"));
+    return preg_match('/^\d+ (run|dry run|restore)$/D', $l, $m) ? $m[1] : '';
+}
+
+function output_full($name) {   // the whole output, up to OUTPUT_MAX bytes
+    $f = RUN_DIR . "/$name.out";
+    if (!is_file($f)) return ['output' => '', 'truncated' => false, 'file' => $f];
+    clearstatcache(true, $f);
+    $text = (string)@file_get_contents($f, false, null, 0, OUTPUT_MAX);
+    return ['output' => rtrim($text, "\n"), 'truncated' => filesize($f) > OUTPUT_MAX, 'file' => $f,
+            'key' => filemtime($f) . '-' . filesize($f)];
 }
 
 function job_status($name) {
@@ -233,6 +289,7 @@ function job_status($name) {
     $share = explode('/', $c['DEST_PATH_EFF'])[0];
     $warn = $c['DEST_DISK'] === USER_DEST && $chk['ok'] && !in_array($share, array_shares(), true)
         ? "The $share share doesn't exist or doesn't use only the array, so runs will refuse to start" : '';
+    $tail = output_tail($name);
     return [
         'name'    => $name,
         'config'  => $c,
@@ -242,10 +299,18 @@ function job_status($name) {
                       'dst' => '/mnt/' . $c['DEST_DISK'] . '/' . $c['DEST_PATH_EFF'], 'del' => $del],
         'deleted' => deleted_info($del),
         'problem' => $chk['ok'] ? '' : $chk['output'],
+        // check prints "ok", then a "warning: ..." line per warning
+        'warnings' => $chk['ok'] ? array_values(array_map(fn($l) => substr($l, 9),
+                          array_filter(explode("\n", $chk['output']), fn($l) => strpos($l, 'warning: ') === 0))) : [],
+        'waiting' => is_running($name) && is_file(RUN_DIR . "/$name.mover-wait"),   // waiting for the mover
         'destWarning' => $warn,
         'others'  => other_copies($c),
         'mounted' => ['src' => is_mounted($c['SRC_POOL']), 'dst' => is_mounted($c['DEST_DISK'])],
-        'output'  => output_tail($name),
+        'output'  => $tail[0],
+        'outputMore' => $tail[1],   // only the end is here: the page loads the rest with action=output
+        'outputKey' => $tail[2],
+        'progress' => is_running($name) ? job_progress($name) : null,
+        'doing' => is_running($name) ? job_doing($name) : '',   // set: Cancel can stop it
     ];
 }
 
@@ -261,6 +326,7 @@ function status() {
         'pools'  => pools(),
         'dests'  => destinations(),
         'arrayShares' => array_shares(),
+        'moverRunning' => mover_running(),
         'log'    => recent_log(),
     ];
 }
@@ -275,6 +341,20 @@ function existing_job() {
     $name = post_job();
     if (!is_file(JOB_DIR . "/$name.cfg")) fail("No such job: $name", 404);
     return $name;
+}
+
+/* Where a restore may go instead of the pool share; same rules as the script's restore_target_problem. */
+function restore_target_problem($c, $dev, $rel) {
+    if (!valid_dest($dev)) return "invalid disk or pool '$dev'";
+    if (!valid_rel($rel)) return "invalid folder '$rel' (folder names separated by /)";
+    if (!is_mounted($dev)) return "/mnt/$dev is not mounted";
+    if ($dev === $c['DEST_DISK'] || $dev === USER_DEST || $c['DEST_DISK'] === USER_DEST) {
+        foreach ([$c['DEST_PATH_EFF'], $c['DELETED_PATH_EFF']] as $b) {
+            if (strpos("$rel/", "$b/") === 0) return "/mnt/$dev/$rel is inside the job's backup or deleted-files folder";
+            if (strpos("$b/", "$rel/") === 0) return "/mnt/$dev/$rel contains the job's backup or deleted-files folder";
+        }
+    }
+    return '';
 }
 
 function clean_rel($v) { return trim(preg_replace('#/+#', '/', trim($v)), '/'); }
@@ -354,7 +434,7 @@ function tree($name, $source) {
 }
 
 /* The deleted-files folder as one tree: a node per run (newest first, path = the run's name, children with
- * paths "RUN/..."), then each untracked item as a leaf (untracked: true; the plugin never deletes these). */
+ * paths "RUN/..."), then each untracked item as a leaf (untracked: true; deleted only when selected by name). */
 function deleted_tree($name) {
     $c = load_job($name);
     $del = '/mnt/' . $c['DEST_DISK'] . '/' . $c['DELETED_PATH_EFF'];
@@ -389,9 +469,15 @@ $post = $_SERVER['REQUEST_METHOD'] === 'POST';
 
 if ($action === 'status') { echo json_encode(status()); exit; }
 if ($action === 'shares') { echo json_encode(['shares' => shares($_GET['pool'] ?? '')]); exit; }
-if ($action === 'sources' || $action === 'tree' || $action === 'deleted-tree') {
+if ($action === 'sources' || $action === 'tree' || $action === 'deleted-tree' || $action === 'output') {
     $name = $_GET['JOB'] ?? '';
     if (!preg_match(RE_JOB, $name) || !is_file(JOB_DIR . "/$name.cfg")) fail('No such job', 404);
+    if ($action === 'output') {
+        $o = output_full($name);
+        // invalid UTF-8 (odd file names) would make json_encode fail: substitute it
+        echo json_encode($o, JSON_INVALID_UTF8_SUBSTITUTE);
+        exit;
+    }
     echo json_encode($action === 'sources' ? ['sources' => restore_sources($name)]
                    : ($action === 'tree' ? tree($name, $_GET['SRC'] ?? '') : deleted_tree($name)));
     exit;
@@ -404,6 +490,10 @@ if ($action === 'save-global') {
     $g['REMIND_LEVEL'] = $_POST['REMIND_LEVEL'] ?? $g['REMIND_LEVEL'];
     if (!in_array($g['NOTIFY'], ['none', 'errors', 'all'], true)) fail('Invalid notification setting');
     if (!in_array($g['REMIND_LEVEL'], ['normal', 'warning', 'alert'], true)) fail('Invalid reminder importance');
+    $g['MOVER_WAIT_ON'] = $_POST['MOVER_WAIT_ON'] ?? $g['MOVER_WAIT_ON'];
+    $g['MOVER_WAIT_HOURS'] = trim($_POST['MOVER_WAIT_HOURS'] ?? $g['MOVER_WAIT_HOURS']);
+    if (!in_array($g['MOVER_WAIT_ON'], ['yes', 'no'], true)) fail('Invalid mover setting');
+    if (!preg_match(RE_HOURS, $g['MOVER_WAIT_HOURS'])) fail('Wait for the mover: enter whole hours from 0 to 168');
     write_conf(GLOBAL_CONF, $g, GLOBAL_DEFAULTS);
     echo json_encode(['saved' => true] + status());
     exit;
@@ -461,6 +551,18 @@ if ($action === 'save-job') {
     if (!preg_match('/^\d{1,7}$/D', $c['MAX_CHANGES'])) fail('Change limit must be a whole number (0 = no limit)');
     if (!in_array($c['JOB_NOTIFY'], ['default', 'none', 'errors', 'all'], true)) fail('Invalid notification setting');
     if (!in_array($c['LINK_MODE'], LINK_MODES, true)) fail('Invalid link setting');
+    if (!in_array($c['EXCLUDE_HIDDEN'], ['yes', 'no'], true)) fail('Invalid setting for hidden files');
+    if (!in_array($c['KEEP_IN_SHARE'], ['yes', 'no'], true)) fail('Invalid setting for files still in the share');
+    if (!preg_match(RE_EXCLUDE, $c['EXCLUDE'])) fail('Leave out: no tabs in patterns');
+    // One pattern per entry, trimmed, empty ones and repeats dropped; each regex must compile for grep -E (the script's check).
+    $ex = array_values(array_unique(array_filter(array_map('trim', explode(';', $c['EXCLUDE'])), fn($x) => $x !== '')));
+    foreach ($ex as $x) {
+        if (strpos($x, 're:') !== 0) continue;
+        $re = substr($x, 3);
+        exec('grep -E -e ' . escapeshellarg($re) . ' </dev/null >/dev/null 2>&1', $_o, $rc);
+        if ($re === '' || $rc === 2) fail("Leave out: invalid regular expression: $re");
+    }
+    $c['EXCLUDE'] = implode(';', $ex);
     if ($c['LINK_MODE'] === 'none') {
         $c['LINK_JOB'] = '';
     } else {
@@ -492,8 +594,10 @@ if ($action === 'delete-job') {
 if ($action === 'start') {
     $name = existing_job();
     $mode = $_POST['MODE'] ?? '';
-    $args = ['run' => ['run', $name], 'force' => ['run', $name, '--force'], 'dry-run' => ['dry-run', $name]][$mode] ?? null;
+    $args = ['run' => ['run', $name], 'force' => ['run', $name, '--force'], 'dry-run' => ['dry-run', $name, '--all']][$mode] ?? null;   // the page folds the list
     if (!$args) fail('Invalid mode');
+    if ($mode !== 'dry-run' && read_conf(JOB_DIR . "/$name.cfg", JOB_DEFAULTS)['ENABLED'] === 'no')
+        fail("$name is disabled: enable it first");
     if (is_running($name)) fail("$name is already running");
     @mkdir(RUN_DIR, 0755, true);
     $out = escapeshellarg(RUN_DIR . "/$name.out");
@@ -506,7 +610,8 @@ if ($action === 'start') {
     exit;
 }
 
-if ($action === 'restore') {
+if ($action === 'restore' || $action === 'restore-plan') {
+    $plan = $action === 'restore-plan';
     $name = existing_job();
     if (is_running($name)) fail("$name is busy - wait for it to finish");
     $c = load_job($name);
@@ -523,22 +628,43 @@ if ($action === 'restore') {
     $overwrite = ($_POST['OVERWRITE'] ?? 'no') === 'yes';
     $remove = ($_POST['REMOVE'] ?? 'no') === 'yes';
     if ($remove && $source === 'backup') fail('Removing restored files works only when restoring from a deleted-files run');
+    $toDisk = trim($_POST['TO_DISK'] ?? ''); $toPath = clean_rel($_POST['TO_PATH'] ?? '');
+    if ($toDisk !== '' && ($p = restore_target_problem($c, $toDisk, $toPath)) !== '') fail("Can't restore there: $p");
     @mkdir(RUN_DIR, 0755, true);
     $args = ['restore', $name, $source];
     if ($overwrite) $args[] = '--overwrite';
     if ($remove) $args[] = '--remove-restored';
+    if ($toDisk !== '') array_push($args, '--to', "$toDisk/$toPath");
     if ($paths) {   // "restore everything" sends an empty list
         $list = RUN_DIR . "/$name.restore-list";
         if (file_put_contents($list, implode("\n", $paths) . "\n") === false) fail('could not write the selection', 500);
         array_push($args, '--from-file', $list);
     }
+    if ($plan) {   // runs here and now: a dry run of the same restore
+        $args[] = '--plan';
+        $r = script($args);
+        if ($paths) @unlink($list);
+        if (!$r['ok'] || !preg_match('/^plan: files=(\d+) bytes=(\d+) skip=(\d+) total=(\d+)$/m', $r['output'], $m))
+            fail($r['output'] ?: 'could not estimate the restore', 500);
+        echo json_encode(['files' => (int)$m[1], 'bytes' => (int)$m[2], 'skip' => (int)$m[3], 'total' => (int)$m[4]]);
+        exit;
+    }
     $out = escapeshellarg(RUN_DIR . "/$name.out");
     $cmd = escapeshellarg(SCRIPT) . ' ' . implode(' ', array_map('escapeshellarg', $args));
     $what = $paths ? count($paths) . ' item(s)' : 'everything';   // $source is validated: backup or a run name
-    exec('{ echo "$(date "+%Y-%m-%d %H:%M:%S") started: restore ' . "$what from $source" . '"; } > ' . $out .
+    exec('{ echo "$(date "+%Y-%m-%d %H:%M:%S") started: restore ' . "$what from $source" .
+         ($toDisk !== '' ? " to /mnt/$toDisk/" . str_replace(['\\', '"', '$', '`'], '', $toPath) : '') . '"; } > ' . $out .
          '; setsid nohup ' . $cmd . ' >> ' . $out . ' 2>&1 < /dev/null &');
     usleep(500000);
     echo json_encode(['started' => $name] + status());
+    exit;
+}
+
+if ($action === 'cancel') {
+    $name = existing_job();
+    $r = script(['cancel', $name]);
+    if (!$r['ok']) fail(trim($r['output']) ?: "could not cancel $name");
+    echo json_encode($r + status());
     exit;
 }
 
@@ -557,9 +683,10 @@ if ($action === 'discard') {
     $paths = json_decode($_POST['PATHS'] ?? '[]', true);
     if (!is_array($paths) || !$paths) fail('Nothing selected');
     $paths = array_values(array_unique(array_map(fn($p) => rtrim((string)$p, '/'), $paths)));
-    foreach ($paths as $p) {   // RUN or RUN/path; the script checks the same again
+    foreach ($paths as $p) {   // RUN, RUN/path or an untracked item (one name at the top); the script checks the same again
         $run = explode('/', $p, 2)[0];
-        if (!preg_match('/^\d{4}-\d{2}-\d{2}_\d{6}$/D', $run)) fail("Only items inside run folders can be deleted here: $p");
+        if (!preg_match('/^\d{4}-\d{2}-\d{2}_\d{6}$/D', $run) && $run !== $p)
+            fail("Only runs, items inside them and untracked items can be deleted here: $p");
         if (!valid_restore_path($p)) fail("Invalid path: $p");
         if (!file_exists("$del/$p") && !is_link("$del/$p")) fail("Not found: $p");
     }
@@ -573,19 +700,26 @@ if ($action === 'discard') {
     exit;
 }
 
-if ($action === 'move-job') {
+if ($action === 'enable-job') {
     $name = existing_job();
-    $dir = $_POST['DIR'] ?? '';
-    if ($dir !== 'up' && $dir !== 'down') fail('Invalid direction');
+    $on = $_POST['ENABLED'] ?? '';
+    if ($on !== 'yes' && $on !== 'no') fail('Invalid enabled value');
+    $file = JOB_DIR . "/$name.cfg";
+    $c = read_conf($file, JOB_DEFAULTS);
+    $c['ENABLED'] = $on;
+    write_conf($file, $c, JOB_DEFAULTS);
+    echo json_encode(status());
+    exit;
+}
+
+if ($action === 'order-jobs') {
+    // Every name must be a job; jobs left out (one added meanwhile) follow, as in job_names().
+    $order = preg_split('/\s+/', trim($_POST['ORDER'] ?? ''), -1, PREG_SPLIT_NO_EMPTY);
     $jobs = job_names();
-    $i = array_search($name, $jobs, true);
-    $k = $dir === 'up' ? $i - 1 : $i + 1;
-    if ($k >= 0 && $k < count($jobs)) {
-        [$jobs[$i], $jobs[$k]] = [$jobs[$k], $jobs[$i]];
-        $g = read_conf(GLOBAL_CONF, GLOBAL_DEFAULTS);
-        $g['JOB_ORDER'] = implode(' ', $jobs);
-        write_conf(GLOBAL_CONF, $g, GLOBAL_DEFAULTS);
-    }
+    foreach ($order as $n) if (!in_array($n, $jobs, true)) fail("No such job: $n", 404);
+    $g = read_conf(GLOBAL_CONF, GLOBAL_DEFAULTS);
+    $g['JOB_ORDER'] = implode(' ', array_values(array_unique($order)));
+    write_conf(GLOBAL_CONF, $g, GLOBAL_DEFAULTS);
     echo json_encode(status());
     exit;
 }

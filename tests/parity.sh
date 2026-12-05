@@ -1,7 +1,8 @@
 #!/bin/bash
 # shellcheck disable=SC2016  # $... in single quotes is PHP code and a test input, on purpose
 # Validation parity: the engine (bash) and the page's backend (PHP) must accept and reject exactly the same
-# job names, pool/disk names, destinations, share names, folders, schedules, run times and restore paths (see AGENTS.md).
+# job names, pool/disk names, destinations, share names, folders, schedules, run times, restore paths and mover wait
+# hours (see AGENTS.md).
 # This feeds both the same inputs, including tricky ones, and fails on any disagreement.
 # Needs bash and php only; no root, no Unraid.
 set -u
@@ -33,6 +34,9 @@ cases() {
            "0 3 * * *;0 15 * * *"$'\n' "0 3 * * *|rm -rf /" '0 3 * * *;$(id)' ""; do printf 'runs\t%s\0' "$v"; done
   for v in Photos/a.jpg "Bob's [1080p]/x.mkv" a /etc/passwd ../x a/../b a/./b a//b a/ . .. "a"$'\n'"b" "a b/c d" "-rf"; do
     printf 'restore\t%s\0' "$v"; done
+  for v in "" "*.tmp" "*.tmp;cache/" "re:\\.part$" "a b;/x/y/" "a"$'\t'"b" "a"$'\n'"b" "a"$'\r' "Ünï*;[ab]?" "re:(a|b)"; do
+    printf 'excl\t%s\0' "$v"; done
+  for v in 0 1 6 24 99 100 159 160 168 169 200 1000 00 06 -1 +6 1.5 " 6" "6 " 6$'\n' "" six 6h; do printf 'hours\t%s\0' "$v"; done
 }
 cases > "$TMP/cases"
 
@@ -44,7 +48,7 @@ cases > "$TMP/cases"
     k=${rec%%$'\t'*} v=${rec#*$'\t'}   # not read's field splitting: it would trim tabs from the value
     case $k in
       job) f=valid_job_name ;; dev) f=valid_dev ;; dest) f=valid_dest ;; share) f=valid_share ;; rel) f=valid_rel ;;
-      cron) f=valid_sched ;; runs) f=valid_runs ;; restore) f=valid_restore_path ;;
+      cron) f=valid_sched ;; runs) f=valid_runs ;; restore) f=valid_restore_path ;; hours) f=valid_mover_hours ;; excl) f=valid_excludes ;;
     esac
     if $f "$v"; then echo 1; else echo 0; fi
   done < "$TMP/cases"
@@ -68,6 +72,8 @@ foreach (explode("\0", rtrim(file_get_contents($argv[2]), "\0")) as $rec) {
     case "rel":     $ok = valid_rel($v); break;
     case "cron":    $ok = preg_match(RE_CRON, $v); break;
     case "runs":    $ok = preg_match(RE_RUNS, $v); break;
+    case "excl":    $ok = preg_match(RE_EXCLUDE, $v); break;
+    case "hours":   $ok = preg_match(RE_HOURS, $v); break;
     case "restore": $ok = $v !== "" && valid_restore_path($v); break;   // "" (top level) is a page-only choice
   }
   echo $ok ? 1 : 0, "\n";

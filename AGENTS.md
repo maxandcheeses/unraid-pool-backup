@@ -13,6 +13,7 @@ source/pool-backup/      files installed onto Unraid, mirroring their target pat
   usr/local/emhttp/plugins/pool-backup/
     PoolBackup.page      Settings -> User Utilities page (Menu="Utilities"); URL is /Settings/PoolBackup
     include/exec.php     JSON backend for the page
+    css/unraid-plugin.css, js/unraid-plugin.js   the Unraid plugin style guide's kit, renamed (#pool-backup, pb-, PoolBackupUI)
     scripts/pool-backup  the engine (bash); linked to /usr/local/sbin/pool-backup by the .plg
     README.md            description shown on Unraid's Plugins page
 .claude/agents/release-manager.md   release workflow (version bump, build, tag, GitHub release)
@@ -28,15 +29,34 @@ Runtime files on the server (not in the repo):
 | `/boot/config/plugins/pool-backup/pool-backup.cron` | written by `pool-backup apply-schedule`, merged by `update_cron` |
 | `/var/run/pool-backup/<job>.lock` | `flock` lock: one run per job; the page reads it to show "running" |
 | `/var/run/pool-backup/<job>.out` | output of the last run started from the page |
+| `/var/run/pool-backup/<job>.progress` | while a run or restore copies: `rsync_progress` writes percent, bytes, time left, files and the current item; the page shows them |
+| `/var/run/pool-backup/<job>.pid` | "pid what" of a run, dry run or restore holding the lock (`cancellable`), for `pool-backup cancel` |
 | `/var/log/pool-backup.log` | the plugin's log (RAM, last 2000 lines); also syslog, tag `pool-backup` |
 
 ## How a run works
 
-`pool-backup run <job>`: take the job's lock, `preflight` (settings valid, both mounted, source exists and is
+`pool-backup run <job>`: take the job's lock, wait while Unraid's mover runs (`wait_for_mover`, up to `MOVER_WAIT`, from the global `MOVER_WAIT_ON` and
+`MOVER_WAIT_HOURS`, 0 = fail at once, off = ignore the mover;
+the flag file `<job>.mover-wait` makes the page show it), `preflight` (settings valid, both mounted, source exists and is
 not empty), `make_plan` (rsync `-n --itemize-changes --stats`), stop if deletes + replacements exceed
 `MAX_CHANGES` unless `--force`, then `rsync -aHX --delete --mkpath --backup --backup-dir=<deleted>/<date_time>`,
-then `prune_runs` (retention), then write the state file and notify. The page starts runs in the background
+then `prune_runs` (retention), then write the state file and notify. If the mover started while planning, the run
+waits and plans again. `preflight` refuses a Delete immediately job whose share the mover moves off the pool
+(`mover_moves_source`, same rules as `/usr/local/sbin/mover`) and a disk destination the mover is emptying;
+`check` prints `job_warnings` after `ok`, and the page shows them. The page starts runs in the background
 with `setsid nohup` and polls `status` while any job holds its lock.
+
+Excludes and kept files: `make_plan` calls `build_filters`, which writes `$RUN_DIR/<job>.filter` (`- ` exclude rules
+from `EXCLUDE_HIDDEN`, wildcard lines of `EXCLUDE`, and one anchored literal per path matching a `re:` pattern in the
+source or backup), passed to rsync as `--filter="merge ..."` in the plan and the real run alike. With
+`KEEP_IN_SHARE`, each `*deleting` path that still exists under `/mnt/user/<share>` gets a `P` (protect) rule and
+the plan is made again, so counts and the change limit leave those files out. Never add `--delete-excluded`:
+excluded items in the backup must stay.
+
+Cancel: `pool-backup cancel <job>` (the page's `cancel` action) sends TERM to the process named in `<job>.pid`
+and to its children in the same session (`job_children`: rsync, sleep..., not linked jobs, which have their own
+session). The `on_cancel` trap removes the job's temp files, logs, marks a run failed and exits without starting
+followers or notifying. Only `cancellable` commands (run, dry run, restore) can be cancelled; never discard/empty.
 
 Linked jobs (`LINK_MODE`/`LINK_JOB`): right after taking its lock a run starts the jobs linked to it `with`,
 and when it ends (ok or `fail_run`) those linked `after` (any result) or `after-ok` (ok only), via
@@ -57,8 +77,10 @@ all of it. Dry run never starts linked jobs.
   array (`shareUseCache="no"` in `/boot/config/shares/<share>.cfg`), checked on save and by `user_dest_problem`
   before every run, which also refuses while any array disk in `disks.ini` is unmounted or a pool has a folder
   with the share's name. Both folders stay in that one share. Restore and discard only need `/mnt/user` mounted.
-- Only folders matching `RUN_GLOB` (`YYYY-MM-DD_HHMMSS`) are ever deleted by `prune` or `empty`, and `discard`
-  (and the backend's `discard` action) only accepts paths inside such a folder. Untracked items are never deleted.
+- Only folders matching `RUN_GLOB` (`YYYY-MM-DD_HHMMSS`) are ever deleted by `prune` or `empty`. `discard`
+  (and the backend's `discard` action) only accepts paths inside such a folder, or a single name at the top of
+  the deleted-files folder (an untracked item, which the user selected by name). Nothing else ever deletes
+  untracked items.
 - Test destructive changes against a throwaway share, never a user's real data.
 
 ### Nothing site-specific is hardcoded
@@ -75,11 +97,20 @@ names). Pools come from `/boot/config/pools/*.cfg`; destinations are whatever is
 `KEY="value"`, one per line. Both the script (`parse_conf`) and PHP (`read_conf`) **parse** it with the same
 regex, accepting only known keys. Never `source`/`.` it, and never `eval` it. Values must not contain `"` or
 newlines (both writers reject them). Don't switch PHP to `parse_ini_file`. Name validation (`NAME_PART`,
-job names, pool/disk names, cron, and run times: `valid_runs` and `RE_RUNS`) must stay identical in the script and
+job names, pool/disk names, cron, run times: `valid_runs` and `RE_RUNS`, mover wait hours: `valid_mover_hours`
+and `RE_HOURS`, exclude patterns: `valid_excludes` and `RE_EXCLUDE`; both check `re:` patterns with `grep -E`) must stay identical in the script and
 in PHP. `SCHEDULE` holds one or more cron expressions separated by `;` (or `disabled`); `apply-schedule` writes
 one cron line per time.
 
 ### webGUI / PHP
+- The page follows the Unraid plugin style guide (`~/development/unraid-style-guide`, `docs/09-checklist.md` before
+  finishing): cards with a ⋮ menu, drag to reorder by the grip, the editor attached under the card it edits, a
+  folded Settings block whose sections each have Apply and Reset (`ui.section`), `ui.confirmBox` for every yes/no
+  (with `true`, for Y/N keys, only on actions on items in the restore and deleted-files trees). Prefer the kit's
+  classes and helpers to new ones; keep `css/` and `js/` close to the guide's copies (fix kit bugs in the guide too)
+  and put what only this page needs in `PoolBackup.page`.
+- A status refresh must not touch what someone is using: the editor is never moved or refilled, a dirty settings
+  section keeps its values, the cards aren't redrawn while one is dragged.
 - Any request that changes something must be a POST carrying `csrf_token` (`$var['csrf_token']`, injected into
   the page). Unraid's `local_prepend.php` rejects POSTs without it, before `exec.php` even runs.
 - Keep all CSS scoped under `#pool-backup`, and JS inside the page's IIFE.
