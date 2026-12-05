@@ -3,7 +3,7 @@
 <!DOCTYPE PLUGIN [
 <!ENTITY name      "pool-backup">
 <!ENTITY author    "Maxwell Luong">
-<!ENTITY version   "2026.12.01.3">
+<!ENTITY version   "2026.12.04">
 <!ENTITY pluginURL "https://raw.githubusercontent.com/maxandcheeses/unraid-pool-backup/main/pool-backup.plg">
 <!-- The .txz is attached as a GitHub Release asset (tag vVERSION), not committed to main. -->
 <!ENTITY pkgURL    "https://github.com/maxandcheeses/unraid-pool-backup/releases/download/v&version;/&name;-&version;-noarch.txz">
@@ -14,6 +14,37 @@
 
   <CHANGES>
 ###&version;
+- A new look that matches Unraid's own pages. Each job card has Run now,
+  Restore and a menu with Dry run, Edit, Duplicate, Disable or Enable,
+  Show output, Empty deleted files and Delete job. Drag a job by its grip
+  to change the order.
+- Disable now turns a job fully off: its schedule, linked jobs and Run now
+  don't start it. Dry run and Restore still work.
+- The status next to a job's name says scheduled or not scheduled; the last
+  run's result is in its own column.
+- Edit opens under the job's card. Save stays off until something changes,
+  and mistakes show in red under the setting. Less used settings are under
+  Advanced. Duplicate starts a new job from an existing one.
+- Notifications and Mover are under Settings, each with its own Apply and
+  Reset; a page refresh no longer undoes a setting you are changing.
+- Wait for the mover: a run that starts while the mover runs waits for it
+  (up to 6 hours by default, set under Settings), and the card says so.
+  A Delete immediately job refuses to back up a share the mover moves off
+  the pool.
+- Leave out: patterns for files and folders not to back up, and an option
+  to leave out hidden files.
+- Keep files still in the share: a file moved off the pool by the mover
+  stays in the backup instead of counting as deleted.
+- While a backup or restore copies, the card shows percent, size copied and
+  time left; hover for details and Stop.
+- Dry run lists every file a run would back up, update or remove.
+- Restore estimates what it will copy before you confirm, and can restore
+  into another folder. Right-click a file or folder to restore or delete
+  just that item.
+- Untracked items in the deleted-files folder can be deleted from Browse
+  deleted files.
+
+###2026.12.01.3
 - Back up to a user share that uses only the array: choose User share
   (array only) under Back up to. The backup folder's first folder is the
   share, so a large backup can span several array disks. The share must
